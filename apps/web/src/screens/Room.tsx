@@ -9,6 +9,9 @@ import { TaskBoard, canRuleOn } from '../components/TaskBoard.js';
 import { VoiceButton } from '../components/VoiceButton.js';
 import { MeetingCodePill } from '../components/MeetingCodePill.js';
 import { Avatar } from '../components/Avatar.js';
+import { TypingIndicator } from '../components/TypingIndicator.js';
+import { useOwnerReactions } from '../components/taskMotion.js';
+import { pendingThinkingAgents } from '../lib/thinkingIndicator.js';
 import { AgentRoomLogo } from '../components/AgentRoomLogo.js';
 import { AgentJoinNotice } from '../components/AgentJoinNotice.js';
 import { colorForName, initialsFor } from '../lib/colors.js';
@@ -22,6 +25,8 @@ import { ALLOWED_ATTACHMENT_TYPES, MAX_ATTACHMENTS_PER_MESSAGE, deleteRoomBlobs,
 const IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour — long enough that humans + agents discussing intermittently don't trip it
 const AUTO_CLOSE_COUNTDOWN = 5;          // seconds
 interface SelfIdentity { name: string; role: string }
+
+const NO_TASKS: never[] = [];
 
 function readStoredSelf(code: string): SelfIdentity | null {
   const stored = sessionStorage.getItem(`room:${code}:self`);
@@ -322,6 +327,8 @@ export function Room() {
   // Board lives here, not inside TaskBoard, so the tab strip can badge how
   // many deliveries are waiting on a ruling while the user is on Chat.
   const taskBoard = useTaskBoard(code);
+  // The owner's avatar hops when their task is verified and wobbles when it is blocked or rejected.
+  const ownerReactions = useOwnerReactions(taskBoard.loaded ? taskBoard.board?.tasks ?? NO_TASKS : null);
   const openTaskCount = taskBoard.board?.tasks.filter(
     t => t.state !== 'done' && t.state !== 'rejected' && t.state !== 'cancelled',
   ).length ?? 0;
@@ -442,6 +449,26 @@ export function Room() {
     : [];
   const showMentionSuggestions = composerFocused && !!mentionLookup && mentionCandidates.length > 0;
   const mentionNames = activeRoom.participants.map(p => p.name).join('\n');
+  // Agents we are still expecting a reply from (see lib/thinkingIndicator.ts):
+  // dots in the feed, an arc round the avatar. Present agents only.
+  const presentAgents = roomAgents.filter(p => {
+    if (p.canSpeak === false) return false;
+    const kind = participantPresence(p, now).kind;
+    return kind === 'listening' || kind === 'online';
+  });
+  const thinkingNames = new Set(pendingThinkingAgents({
+    messages,
+    candidateNames: presentAgents.map(p => p.name),
+    nowMs: now,
+    ended,
+    replyMode: activeRoom.replyMode,
+    turnHolder: turnState?.currentClient === 'cc' ? turnState.currentName ?? null : null,
+  }));
+  const thinkingAgents = presentAgents.filter(p => thinkingNames.has(p.name));
+  // Agents with a task in progress: a light runs along the bottom of their row.
+  const workingNames = new Set(
+    (taskBoard.board?.tasks ?? []).filter(t => t.state === 'in_progress' && t.owner).map(t => t.owner!.trim().toLowerCase()),
+  );
 
   function updateMentionCursor() {
     setMentionCursor(textareaRef.current?.selectionStart ?? text.length);
@@ -980,12 +1007,24 @@ export function Room() {
                     : presence.kind === 'disconnected'
                       ? 'opacity-50'
                       : '';
+                  const isAgent = p.client === 'cc';
+                  const gone = presence.kind === 'disconnected' || presence.kind === 'idle';
+                  const thinking = isAgent && thinkingNames.has(p.name);
+                  const working = isAgent && !gone && workingNames.has(p.name.trim().toLowerCase());
+                  const reaction = isAgent ? ownerReactions[p.name.trim().toLowerCase()] : undefined;
                   return (
                     <div
                       key={`${p.name}-${p.client}`}
-                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 transition ${rowFade} ${isMuted ? 'border-amber-300 bg-amber-50/60' : 'border-border-faint bg-surface-softer'}`}
+                      className={`relative flex items-center gap-2 rounded-lg border px-2.5 py-2 transition ${rowFade} ${thinking ? 'agent-fx-thinking' : ''} ${isMuted ? 'border-amber-300 bg-amber-50/60' : 'border-border-faint bg-surface-softer'}`}
                     >
-                      <Avatar initials={p.initials} color={p.color} size="sm" />
+                      <span
+                        key={reaction?.key ?? 'still'}
+                        className={`agent-fx-avatar relative inline-flex shrink-0 ${reaction ? (reaction.kind === 'cheer' ? 'agent-fx-cheer' : 'agent-fx-wobble') : ''}`}
+                      >
+                        <Avatar initials={p.initials} color={p.color} size="sm" />
+                        {reaction && <span className="agent-fx-badge" aria-hidden="true">{reaction.kind === 'cheer' ? '✓' : '!'}</span>}
+                      </span>
+                      {working && !thinking && <span className="agent-fx-work" aria-hidden="true" />}
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] sm:text-xs font-semibold truncate flex items-center gap-1 flex-wrap">
                           {p.name}
@@ -996,8 +1035,8 @@ export function Room() {
                           {[p.role, p.client === 'cc' ? 'CLI' : 'browser'].filter(Boolean).join(' · ')}
                         </div>
                         <div className={`mt-1 flex items-center gap-1 text-[11px] font-medium ${presence.className}`}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${presence.dotClassName}`} />
-                          <span>{presence.label}</span>
+                          <span className={`h-1.5 w-1.5 rounded-full ${presence.dotClassName} ${presence.kind === 'listening' && !thinking && !working ? 'agent-fx-resting' : ''}`} />
+                          <span>{thinking ? 'Thinking' : working ? 'Working on a task' : presence.label}</span>
                           {presence.detail && <span className="text-ink-faint">· {presence.detail}</span>}
                         </div>
                         <AgentCapabilities participant={p} />
@@ -1102,6 +1141,7 @@ export function Room() {
                   />
                 ))}
               </MentionNamesProvider>
+              <TypingIndicator agents={thinkingAgents} />
 
               {messages.length === 0 && (
                 <div className="m-auto max-w-xs px-2 text-center">

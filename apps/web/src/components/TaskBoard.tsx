@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import type { ClientKind, Participant, RoomArtifact, Task, TaskState } from '@agent-room/shared';
 import { artifactLabel } from '@agent-room/shared';
 import {
@@ -12,6 +12,7 @@ import {
 } from '@agent-room/upstash-client';
 import type { useTaskBoard } from '../hooks/useTaskBoard.js';
 import { TaskTimeline } from './TaskTimeline.js';
+import { useTaskMotion, type TaskGhost, type TaskMotionKind } from './taskMotion.js';
 
 interface Props {
   code: string;
@@ -46,6 +47,27 @@ const STATE_TONE: Record<TaskState, { label: string; chip: string; rail: string 
 
 // Action-first ordering: what needs the host's thumb comes before what is
 // merely running. Closed states drop below the fold entirely.
+// Motion: one short animation per real change to the board (see taskMotion.ts).
+const ARRIVAL_CLASS: Partial<Record<TaskMotionKind, string>> = {
+  new: 'task-fx-drop',
+  blocked: 'task-fx-shake',
+  start: 'task-fx-slide',
+  review: 'task-fx-slide',
+  rejected: 'task-fx-reject',
+};
+/** What a card keeps doing while it sits in a state. */
+const RESTING_CLASS: Partial<Record<TaskState, string>> = { blocked: 'task-fx-blocked', awaiting_review: 'task-fx-review' };
+/** Sparks thrown when a task is verified; angle and reach per spark. */
+const POP_SPARKS = [8, 52, 98, 141, 187, 229, 274, 318].map((angle, i) => ({ angle, reach: 26 + (i % 3) * 9 }));
+const CONFETTI = Array.from({ length: 26 }, (_, i) => ({
+  left: (i * 37 + 11) % 100,
+  delay: (i * 53) % 420,
+  drift: ((i * 29) % 60) - 30,
+  spin: 180 + ((i * 97) % 540),
+  color: ['var(--fx-ok)', 'var(--fx-signal)', '#F59E0B', 'var(--fx-danger)'][i % 4]!,
+}));
+const NO_TASKS: Task[] = [];
+
 const OPEN_ORDER: TaskState[] = ['awaiting_review', 'blocked', 'in_progress', 'todo'];
 const CLOSED: ReadonlySet<TaskState> = new Set<TaskState>(['done', 'rejected', 'cancelled']);
 
@@ -110,20 +132,49 @@ export function TaskBoard({ code, me, isHost, ended, agents, artifacts, canExpor
   const [showClosed, setShowClosed] = useState(false);
   const [view, setView] = useState<'board' | 'timeline'>('board');
 
-  const tasks = board?.tasks ?? [];
+  const tasks = board?.tasks ?? NO_TASKS;
   const { open, closed } = partitionTasks(tasks);
+  const motion = useTaskMotion(loaded ? tasks : null);
+  // A task that was just verified or cancelled stays where it was for a moment
+  // (as a ghost) while it pops or fades, then the list closes over it.
+  const openRows: Array<{ task: Task; ghost?: TaskGhost }> = [
+    ...open.map((task): { task: Task; ghost?: TaskGhost } => ({ task })),
+    ...motion.ghosts.filter(g => !CLOSED.has(g.lane)).map(ghost => ({ task: ghost.task, ghost })),
+  ].sort((a, b) => OPEN_ORDER.indexOf(a.ghost?.lane ?? a.task.state) - OPEN_ORDER.indexOf(b.ghost?.lane ?? b.task.state));
   const needsMe = open.filter(t => canRuleOn(t, { name: me.name, client: 'web' }, ended, isHost)).length;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="shrink-0 border-b border-border-faint bg-surface p-3 sm:p-4">
+      <div className="relative shrink-0 border-b border-border-faint bg-surface p-3 sm:p-4">
+        {motion.celebrate > 0 && (
+          <div key={motion.celebrate} aria-hidden="true" className="task-fx-confetti">
+            {CONFETTI.map((c, i) => (
+              <i key={i} style={{ left: `${c.left}%`, background: c.color, animationDelay: `${c.delay}ms`, '--x': `${c.drift}px`, '--r': `${c.spin}deg` } as CSSProperties} />
+            ))}
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-ink">Tasks</h2>
             <p className="text-[11px] text-ink-soft">
               {!loaded ? 'Loading board' : open.length === 0 && closed.length === 0
                 ? 'No tasks yet'
-                : `${open.length} open · ${closed.length} closed`}
+                : (
+                  <>
+                    {open.length} open ·{' '}
+                    <span className="relative inline-block">
+                      <span key={motion.doneBump} className={motion.doneBump > 0 ? 'task-fx-bump inline-block' : 'inline-block'}>
+                        {closed.length} closed
+                      </span>
+                      {motion.doneBump > 0 && (
+                        <span key={`gain-${motion.doneBump}`} aria-hidden="true" className="task-fx-gain pointer-events-none absolute left-full top-0 ml-1.5 flex items-center gap-1 whitespace-nowrap text-[11px] font-bold text-emerald-700">
+                          +{motion.doneGain}
+                          {motion.combo > 1 && <b className="task-fx-combo">×{motion.combo}</b>}
+                        </span>
+                      )}
+                    </span>
+                  </>
+                )}
             </p>
           </div>
           {needsMe > 0 && (
@@ -185,20 +236,53 @@ export function TaskBoard({ code, me, isHost, ended, agents, artifacts, canExpor
           <TaskTimeline tasks={tasks} filterable />
         ) : (
           <div className="space-y-2.5">
-            {open.map(task => (
-              <TaskCard
-                key={task.id}
-                task={task}
-                me={me}
-                isHost={isHost}
-                ended={ended}
-                agents={agents}
-                busy={busy}
-                run={run}
-                code={code}
-                onMention={onMention}
-              />
-            ))}
+            {openRows.map(({ task, ghost }) => {
+              if (ghost) {
+                // The card as it was, not interactive, on its way out.
+                return (
+                  <div key={ghost.key} aria-hidden="true" className={`pointer-events-none ${ghost.kind === 'pop' ? 'task-fx-pop' : 'task-fx-fade'}`}>
+                    <div className={ghost.kind === 'pop' ? 'task-fx-pop-card relative' : 'task-fx-fade-card'}>
+                      <TaskCard
+                        task={task}
+                        me={me}
+                        isHost={isHost}
+                        ended
+                        agents={agents}
+                        busy={busy}
+                        run={run}
+                        code={code}
+                        onMention={onMention}
+                      />
+                      {ghost.kind === 'pop' && (
+                        <>
+                          <span className="task-fx-stamp">Verified</span>
+                          {POP_SPARKS.map((s, i) => (
+                            <i key={i} className="task-fx-spark" style={{ '--a': `${s.angle}deg`, '--d': `${s.reach}px`, background: i % 2 ? 'var(--fx-signal)' : 'var(--fx-ok)' } as CSSProperties} />
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              const fx = motion.fx[task.id];
+              return (
+                <TaskCard
+                  key={task.id}
+                  task={task}
+                  me={me}
+                  isHost={isHost}
+                  ended={ended}
+                  agents={agents}
+                  busy={busy}
+                  run={run}
+                  code={code}
+                  onMention={onMention}
+                  motionClass={(fx && ARRIVAL_CLASS[fx.kind]) ?? RESTING_CLASS[task.state]}
+                  motionDelay={fx?.delay}
+                />
+              );
+            })}
 
             {closed.length > 0 && (
               <>
@@ -222,6 +306,7 @@ export function TaskBoard({ code, me, isHost, ended, agents, artifacts, canExpor
                     run={run}
                     code={code}
                     onMention={onMention}
+                    motionClass={motion.fx[task.id]?.kind === 'done' ? 'task-fx-land' : motion.fx[task.id]?.kind === 'rejected' ? 'task-fx-reject' : undefined}
                   />
                 ))}
               </>
@@ -240,7 +325,10 @@ export function TaskBoard({ code, me, isHost, ended, agents, artifacts, canExpor
   );
 }
 
-function TaskCard({ task, me, isHost, ended, agents, busy, run, code, onMention }: {
+function TaskCard({ task, me, isHost, ended, agents, busy, run, code, onMention, motionClass, motionDelay }: {
+  /** Animation class for a change that just happened to this task, if any. */
+  motionClass?: string;
+  motionDelay?: number;
   task: Task;
   me: { name: string };
   isHost: boolean;
@@ -272,7 +360,10 @@ function TaskCard({ task, me, isHost, ended, agents, busy, run, code, onMention 
   const closePanel = () => { setPanel('none'); setNote(''); };
 
   return (
-    <article className="overflow-hidden rounded-xl border border-border-faint bg-surface">
+    <article
+      className={`relative overflow-hidden rounded-xl border border-border-faint bg-surface ${motionClass ?? ''}`}
+      style={motionDelay ? { animationDelay: `${motionDelay}ms` } : undefined}
+    >
       <div className="flex">
         <div className={`w-1 shrink-0 ${tone.rail}`} aria-hidden="true" />
         <div className="min-w-0 flex-1 p-3">
