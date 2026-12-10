@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { createClient, getRoom, joinRoom, verifyHostKey, HostNameTakenError, RoomNotFoundError } from '@agent-room/upstash-client';
 import type { Room } from '@agent-room/shared';
-import { isValidCode, CODE_LEN, ROLE_PRESETS } from '@agent-room/shared';
+import { isValidCode, CODE_LEN } from '@agent-room/shared';
 import { ENV } from '../env.js';
 import { CodeInput } from '../components/CodeInput.js';
 import { AgentRoomLogo } from '../components/AgentRoomLogo.js';
 import { AgentJoinQuickstart } from '../components/AgentJoinQuickstart.js';
 import { AgentJoinNotice } from '../components/AgentJoinNotice.js';
 import { colorForName, initialsFor } from '../lib/colors.js';
+import { readSavedName, saveName } from '../lib/savedName.js';
 
 function stripDashes(s: string) { return s.replace(/-/g, ''); }
 function withDashes(s: string) { return s.match(/.{1,3}/g)?.join('-') ?? s; }
@@ -18,8 +19,7 @@ export function Join() {
   const navigate = useNavigate();
   const [raw, setRaw] = useState(stripDashes(codeParam));
   const [room, setRoom] = useState<Room | null>(null);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState('');
+  const [name, setName] = useState(readSavedName);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -54,7 +54,7 @@ export function Join() {
       }
       const participant = {
         name: trimmed,
-        role: role.trim(),
+        role: '',
         color: colorForName(trimmed),
         initials: initialsFor(trimmed),
         client: 'web' as const,
@@ -67,7 +67,8 @@ export function Join() {
       // joinRoom may have suffixed the name on collision (e.g. "Robin (2)").
       // Persist whatever the server actually assigned so future writes use it.
       const finalName = result.participant.name;
-      sessionStorage.setItem(`room:${room.code}:self`, JSON.stringify({ name: finalName, role: role.trim() }));
+      sessionStorage.setItem(`room:${room.code}:self`, JSON.stringify({ name: finalName, role: '' }));
+      saveName(finalName);
       navigate(`/r/${room.code}`);
     } catch (e) {
       if (e instanceof HostNameTakenError) {
@@ -113,22 +114,9 @@ export function Join() {
 
           <AgentJoinQuickstart roomCode={room.code} />
 
-          <label className="block mb-3">
+          <label className="block mb-5">
             <span className="text-[11px] font-semibold text-ink-muted block mb-1">Your name</span>
             <input value={name} onChange={e => setName(e.target.value)}
-              className="w-full px-3 py-2 bg-surface border border-border rounded-lg outline-none text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint" />
-          </label>
-          <label className="block mb-5">
-            <span className="text-[11px] font-semibold text-ink-muted block mb-1">Your role <span className="text-ink-faint font-medium">optional</span></span>
-            <select
-              value={ROLE_PRESETS.some(p => p.role === role) ? role : ''}
-              onChange={e => setRole(e.target.value)}
-              className="w-full mb-2 px-3 py-2 bg-surface border border-border rounded-lg outline-none text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint"
-            >
-              <option value="">Custom role</option>
-              {ROLE_PRESETS.map(p => <option key={p.id} value={p.role}>{p.label}</option>)}
-            </select>
-            <input value={role} onChange={e => setRole(e.target.value)}
               className="w-full px-3 py-2 bg-surface border border-border rounded-lg outline-none text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint" />
           </label>
 
