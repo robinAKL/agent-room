@@ -2,7 +2,8 @@ import { useRef, useState, useEffect, useCallback, useMemo, type ClipboardEvent,
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRoom } from '../hooks/useRoom.js';
 import { useTaskBoard } from '../hooks/useTaskBoard.js';
-import { Bubble, ambiguousParticipantNames } from '../components/Bubble.js';
+import { Bubble, MentionNamesProvider, ambiguousParticipantNames } from '../components/Bubble.js';
+import { insertMentionText, mentionCandidates as findMentionCandidates, mentionQueryAt, mentionRoleLabel } from '../lib/mentions.js';
 import { AgentCapabilities } from '../components/AgentCapabilities.js';
 import { TaskBoard, canRuleOn } from '../components/TaskBoard.js';
 import { VoiceButton } from '../components/VoiceButton.js';
@@ -48,7 +49,7 @@ export function Room() {
   useEffect(() => {
     if (!self) navigate(`/j/${code}`, { replace: true });
   }, [self, code, navigate]);
-  const { room, messages, error, sendMessage, refreshRoom, forceRefresh } = useRoom(code, self?.name ?? '');
+  const { room, messages, error, offline, sendMessage, refreshRoom, forceRefresh } = useRoom(code, self?.name ?? '');
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
   const [attachBusy, setAttachBusy] = useState(false);
@@ -60,6 +61,20 @@ export function Room() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
+  // @-mention picker: caret position, highlighted row, and whether the
+  // composer has focus (the picker closes on blur and on Escape).
+  const [mentionCursor, setMentionCursor] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [composerFocused, setComposerFocused] = useState(false);
+  // Some IMEs fire the confirming Enter just after compositionend, when
+  // isComposing is already false; that Enter must not send the message.
+  const lastCompositionEndRef = useRef(0);
+  // Follow the newest message only while the reader is already at the bottom.
+  // Scrolled up to read history, they get a "new messages" pill instead of
+  // being pulled down.
+  const stickToBottomRef = useRef(true);
+  const [unseenCount, setUnseenCount] = useState(0);
+  const seenLengthRef = useRef(0);
 
   // Auto-grow the textarea: shrink to min, then expand to scrollHeight up to max.
   // Runs after every value change (typed, pasted, Draft injected, voice transcript).
@@ -337,8 +352,40 @@ export function Room() {
   }
 
   useEffect(() => {
-    feedRef.current?.scrollTo(0, feedRef.current.scrollHeight);
+    const el = feedRef.current;
+    if (!el) return;
+    const added = Math.max(0, messages.length - seenLengthRef.current);
+    seenLengthRef.current = messages.length;
+    if (stickToBottomRef.current) {
+      el.scrollTo(0, el.scrollHeight);
+      setUnseenCount(0);
+    } else if (added > 0) {
+      setUnseenCount(c => c + added);
+    }
   }, [messages.length]);
+
+  // Track whether the reader is near the bottom (within ~120px).
+  const feedMounted = Boolean(room && self);
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+      stickToBottomRef.current = nearBottom;
+      if (nearBottom) setUnseenCount(0);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [feedMounted]);
+
+  function jumpToLatest() {
+    const el = feedRef.current;
+    if (!el) return;
+    stickToBottomRef.current = true;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: calm ? 'auto' : 'smooth' });
+    setUnseenCount(0);
+  }
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
@@ -384,6 +431,33 @@ export function Room() {
   const replyModeConfig = activeRoom.modeConfig;
   const canConfigureReplyMode = isHost && !ended;
   const roomAgents = activeRoom.participants.filter(p => p.client === 'cc');
+  // Everyone but the viewer can be @-mentioned: agents, the host, members.
+  const mentionLookup = ended ? null : mentionQueryAt(
+    text,
+    Math.min(mentionCursor || text.length, text.length),
+    activeRoom.participants.map(p => p.name),
+  );
+  const mentionCandidates = mentionLookup
+    ? findMentionCandidates(activeRoom.participants, mentionLookup.query, me.name)
+    : [];
+  const showMentionSuggestions = composerFocused && !!mentionLookup && mentionCandidates.length > 0;
+  const mentionNames = activeRoom.participants.map(p => p.name).join('\n');
+
+  function updateMentionCursor() {
+    setMentionCursor(textareaRef.current?.selectionStart ?? text.length);
+  }
+
+  function insertMention(person: Participant) {
+    if (!mentionLookup) return;
+    const { text: next, caret } = insertMentionText(text, mentionLookup, person.name);
+    setText(next);
+    setMentionCursor(caret);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(caret, caret);
+    });
+  }
   const activeRoomAgents = roomAgents.filter(p => p.canSpeak !== false);
   const fallbackAgent = activeRoomAgents[0] ?? roomAgents[0];
   const selectedLeadAgentName = replyModeConfig?.leadAgentName ?? fallbackAgent?.name ?? '';
@@ -576,6 +650,8 @@ export function Room() {
     };
     setText('');
     setAttachments([]);
+    // Your own message always brings you back to the latest.
+    stickToBottomRef.current = true;
     try {
       await sendMessage(msg);
     } catch (e) {
@@ -697,6 +773,21 @@ export function Room() {
 
   return (
     <div className="h-full flex items-center justify-center p-0 sm:px-3 sm:py-4">
+      {/* A failed poll no longer replaces the room with an error: the room
+          stays readable while polling retries, and this clears itself on the
+          next success. */}
+      {offline && (
+        <div role="status" className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-2 bg-amber-700 px-3 py-1.5 text-[12px] font-medium text-white shadow-md [padding-top:max(0.375rem,env(safe-area-inset-top))]">
+          <span>Connection lost. Reconnecting…</span>
+          <button
+            type="button"
+            onClick={() => { void forceRefresh(); }}
+            className="ml-1 min-h-6 rounded bg-white/20 px-2 py-0.5 text-[11px] font-semibold hover:bg-white/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+          >
+            Reconnect
+          </button>
+        </div>
+      )}
       <div className="w-full max-w-7xl h-full sm:h-[88vh] grid grid-rows-[auto_auto_1fr] bg-surface border-0 sm:border border-border rounded-none sm:rounded-xl shadow-none sm:shadow-card overflow-hidden">
         <header className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-b border-border-faint flex justify-between items-center bg-surface shrink-0">
           <div className="min-w-0 flex items-center gap-2.5 sm:gap-3">
@@ -1001,14 +1092,16 @@ export function Room() {
             </div>
 
             <div ref={feedRef} className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-5 flex flex-col gap-3 bg-surface-soft relative">
-              {messages.map(m => (
-                <Bubble
-                  key={m.id}
-                  message={m}
-                  self={m.name === self.name}
-                  ambiguousNames={ambiguousNames}
-                />
-              ))}
+              <MentionNamesProvider value={mentionNames}>
+                {messages.map(m => (
+                  <Bubble
+                    key={m.id}
+                    message={m}
+                    self={m.name === self.name}
+                    ambiguousNames={ambiguousNames}
+                  />
+                ))}
+              </MentionNamesProvider>
 
               {messages.length === 0 && (
                 <div className="m-auto max-w-xs px-2 text-center">
@@ -1028,6 +1121,19 @@ export function Room() {
                     </button>
                   )}
                 </div>
+              )}
+
+              {unseenCount > 0 && (
+                <button
+                  type="button"
+                  onClick={jumpToLatest}
+                  className="sticky bottom-2 z-10 mx-auto flex min-h-9 shrink-0 items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-white shadow-lg transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 3v10M4 9l4 4 4-4" />
+                  </svg>
+                  {unseenCount} new {unseenCount === 1 ? 'message' : 'messages'}
+                </button>
               )}
 
               {showIdlePrompt && !ended && (
@@ -1193,22 +1299,90 @@ export function Room() {
                     <textarea
                       ref={textareaRef}
                       value={text}
-                      onChange={e => setText(e.target.value)}
+                      onChange={e => {
+                        setText(e.target.value);
+                        setMentionCursor(e.target.selectionStart);
+                        setMentionIndex(0);
+                      }}
+                      onFocus={() => { setComposerFocused(true); updateMentionCursor(); }}
+                      onBlur={() => setComposerFocused(false)}
+                      onSelect={updateMentionCursor}
+                      onCompositionEnd={() => { lastCompositionEndRef.current = Date.now(); }}
                       onPaste={e => { void handlePaste(e); }}
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded={showMentionSuggestions}
+                      aria-controls="mention-suggestions"
+                      aria-activedescendant={showMentionSuggestions ? `mention-option-${Math.min(mentionIndex, mentionCandidates.length - 1)}` : undefined}
+                      aria-label="Message the room"
                       onKeyDown={e => {
+                        const composingIme = e.nativeEvent.isComposing
+                          || e.keyCode === 229
+                          || Date.now() - lastCompositionEndRef.current < 50;
+                        if (showMentionSuggestions) {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setMentionIndex(i => (i + 1) % mentionCandidates.length);
+                            return;
+                          }
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setMentionIndex(i => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                            return;
+                          }
+                          if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !composingIme)) {
+                            e.preventDefault();
+                            const selected = mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)];
+                            if (selected) insertMention(selected);
+                            return;
+                          }
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setComposerFocused(false);
+                            return;
+                          }
+                        }
                         // Desktop: Enter sends; Shift+Enter for new line.
                         // Mobile touch: let Enter insert a newline so user can type freely without accidental send.
                         const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-                        if (!isTouch && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        if (!isTouch && e.key === 'Enter' && !e.shiftKey && !composingIme) {
                           e.preventDefault();
                           send();
                         }
                       }}
-                      placeholder="Message the room…"
+                      placeholder="Message the room. Type @ to mention someone"
                       rows={1}
                       style={{ height: TEXTAREA_MIN_HEIGHT, maxHeight: TEXTAREA_MAX_HEIGHT }}
                       className="w-full resize-none overflow-y-auto px-3.5 py-2.5 bg-surface-softer border border-border rounded-xl text-base sm:text-sm leading-relaxed outline-none focus:border-accent focus:ring-2 focus:ring-accent-tint"
                     />
+                    {showMentionSuggestions && (
+                      <div className="absolute bottom-[calc(100%+0.5rem)] left-0 right-0 z-30 overflow-hidden rounded-lg border border-border bg-surface shadow-card">
+                        <div className="border-b border-border-faint px-3 py-2 text-[11px] font-semibold text-ink-soft">
+                          Mention
+                        </div>
+                        <div id="mention-suggestions" role="listbox" aria-label="People to mention" className="max-h-56 overflow-y-auto p-1">
+                          {mentionCandidates.map((person, index) => {
+                            const active = index === Math.min(mentionIndex, mentionCandidates.length - 1);
+                            return (
+                              <button
+                                key={`${person.name}-${person.client}`}
+                                id={`mention-option-${index}`}
+                                type="button"
+                                role="option"
+                                aria-selected={active}
+                                tabIndex={-1}
+                                onMouseDown={e => { e.preventDefault(); insertMention(person); }}
+                                className={`flex min-h-10 w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-sm ${active ? 'bg-accent-tint text-accent' : 'text-ink hover:bg-surface-softer'}`}
+                              >
+                                <Avatar initials={person.initials} color={person.color} size="sm" />
+                                <span className="min-w-0 flex-1 truncate font-semibold">@{person.name}</span>
+                                <span className="shrink-0 truncate text-[11px] text-ink-soft">{mentionRoleLabel(person, activeRoom.createdBy)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center justify-between sm:justify-start gap-2 shrink-0">
                     <div className="flex items-center gap-1.5">
