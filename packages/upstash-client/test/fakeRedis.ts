@@ -95,7 +95,11 @@ function run(fake: FakeRedis, cmd: unknown[]): unknown {
   const key = String(cmd[1]);
   switch (op) {
     case 'GET': return str(store, key);
-    case 'SET': store.set(key, String(cmd[2])); return 'OK';
+    case 'SET': {
+      if (cmd.slice(3).some(a => String(a).toUpperCase() === 'NX') && store.has(key)) return null;
+      store.set(key, String(cmd[2]));
+      return 'OK';
+    }
     case 'DEL': return cmd.slice(1).reduce<number>((n, k) => n + (store.delete(String(k)) ? 1 : 0), 0);
     case 'RPUSH': { const l = list(store, key); l.push(...cmd.slice(2).map(String)); return l.length; }
     case 'INCR': { const n = Number(str(store, key) ?? '0') + 1; store.set(key, String(n)); return n; }

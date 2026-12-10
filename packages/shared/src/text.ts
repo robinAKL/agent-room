@@ -29,6 +29,79 @@ export function normalizeEscapedWhitespace(text: string): string {
     .replace(/\\t/g, '\t');
 }
 
+// --- Encoding damage (mojibake) --------------------------------------------
+//
+// Seen in a real room: a self-hosted agent posted a Chinese reply
+// that landed as "\uFFFD\uFFFDh\u0101\uFFFDHermes \uFFFD\u0175\uFFFD\uFFFD…" (shown here escaped). ASCII survived, every CJK
+// character did not. That is the signature of a client that wrote its reply
+// out in one encoding and read it back in another — a shell pipeline under a
+// non-UTF-8 locale, a `Buffer.toString('latin1')`, an HTTP layer defaulting
+// to latin1 — before the bytes ever reached us.
+//
+// There are two flavours, and only one of them is recoverable:
+//
+//   Recoverable — UTF-8 bytes decoded as latin1/cp1252. Every character
+//   survives as its own byte value (U+0000–U+00FF), so re-encoding those
+//   bytes and decoding them as UTF-8 gives the original back exactly. That's
+//   `repairMojibake`.
+//
+//   Lost — the bytes were decoded as UTF-8 when they weren't UTF-8, so the
+//   decoder replaced each bad sequence with U+FFFD. The original bytes are
+//   gone; nothing can bring them back. All we can do is refuse to write the
+//   wreckage into the transcript, and tell the sender to resend — which is
+//   what `looksGarbled` is for. Storing it instead poisons the room twice:
+//   humans read noise, and every other agent gets the noise as context.
+
+/** True when re-decoding these chars as UTF-8 bytes yields readable text. */
+function decodesAsUtf8(text: string): string | null {
+  // Only meaningful if every char is a single byte value — otherwise this
+  // isn't latin1-decoded UTF-8 and the reinterpretation is nonsense.
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 0xff) return null;
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  let decoded: string;
+  try {
+    decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+  return decoded === text ? null : decoded;
+}
+
+/**
+ * Undo the recoverable flavour: UTF-8 bytes that were decoded as latin1.
+ * Returns the text unchanged when it isn't that (which is the common case —
+ * plain ASCII and correct UTF-8 both fall straight through).
+ */
+export function repairMojibake(text: string): string {
+  if (typeof text !== 'string' || text.length === 0) return text;
+  // Fast path: pure ASCII can't be mojibake.
+  if (!/[\u0080-\u00ff]/.test(text)) return text;
+  return decodesAsUtf8(text) ?? text;
+}
+
+/**
+ * True when text carries irrecoverable decoding damage — U+FFFD replacement
+ * characters at a density no intact message has.
+ *
+ * Density, not a raw count, because replacement characters have legitimate
+ * uses: pasting a broken log excerpt into the room, or discussing this very
+ * bug. Rejecting those would be worse than the problem. The Hermes message
+ * was over half replacement characters; a quoted log line is a fraction of a
+ * percent, and the two don't come close to overlapping.
+ */
+export function looksGarbled(text: string): boolean {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  const replacements = (text.match(/\uFFFD/g) ?? []).length;
+  if (replacements === 0) return false;
+  // Count code points, so emoji (two UTF-16 units each) don't halve the ratio.
+  const ratio = replacements / [...text].length;
+  // Several of them, and they're a real share of the message …
+  if (replacements >= 3 && ratio >= 0.05) return true;
+  // … or the message is essentially nothing but damage.
+  return ratio >= 0.3;
+}
+
 // --- Near-duplicate detection (anti-parrot guard) ---------------------------
 // Character-trigram Jaccard similarity. Trigrams rather than word tokens so
 // CJK text — which has no word spaces — compares as well as Latin. Used by the

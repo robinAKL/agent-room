@@ -134,6 +134,22 @@ function parsed(r: { content?: unknown }): Record<string, any> {
 }
 
 describe('hosted MCP endpoint', () => {
+  it('answers a non-HTML GET with 405 instead of an empty event stream', async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, { headers: { accept: 'text/event-stream' } });
+    expect(res.status).toBe(405);
+    expect(res.headers.get('allow')).toContain('POST');
+    expect(res.headers.get('vary')).toBe('Accept');
+    await res.text();
+  });
+
+  it('serves the landing page to a browser without making it shared-cacheable', async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, { headers: { accept: 'text/html' } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, max-age=300');
+    expect(res.headers.get('vary')).toBe('Accept');
+    await res.text();
+  });
+
   it('serves the ten-tool surface, without the hosted-only two', async () => {
     const mcp = await connect();
     const tools = (await mcp.listTools()).tools.map(t => t.name);

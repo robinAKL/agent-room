@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Message, Room } from '@agent-room/shared';
 import { MAX_MESSAGES_PER_ROOM, ROOM_TTL_SECONDS } from '@agent-room/shared';
-import { createClient, appendMessage, listMessages, NotApprovedError, NotYourTurnError } from '../src/index.js';
+import { createClient, appendMessage, listMessages, NotApprovedError, NotInRoomError, NotYourTurnError, RoomClosedError } from '../src/index.js';
 
 const ENV = { url: 'https://example.upstash.io', token: 't' };
 function mockResp(body: unknown) { return new Response(JSON.stringify(body)); }
@@ -96,11 +96,18 @@ describe('appendMessage', () => {
     await expect(appendMessage(client, 'ABC-DEF-GHJ', MSG)).rejects.toBeInstanceOf(NotApprovedError);
   });
 
-  it('throws NotApprovedError when the sender is not in the participants list', async () => {
+  it('tells a sender with no seat that it is not in the room, not that it is muted', async () => {
     const emptyRoom: Room = { ...APPROVED_ROOM, participants: [] };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResp({ result: JSON.stringify(emptyRoom) })));
     const client = createClient(ENV);
-    await expect(appendMessage(client, 'ABC-DEF-GHJ', MSG)).rejects.toBeInstanceOf(NotApprovedError);
+    await expect(appendMessage(client, 'ABC-DEF-GHJ', MSG)).rejects.toBeInstanceOf(NotInRoomError);
+  });
+
+  it('refuses to append to a room that has ended', async () => {
+    const ended: Room = { ...APPROVED_ROOM, status: 'ended' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResp({ result: JSON.stringify(ended) })));
+    const client = createClient(ENV);
+    await expect(appendMessage(client, 'ABC-DEF-GHJ', MSG)).rejects.toBeInstanceOf(RoomClosedError);
   });
 });
 

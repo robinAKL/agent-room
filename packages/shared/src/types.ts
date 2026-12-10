@@ -87,6 +87,15 @@ export interface TaskAttempt {
 // existed) parse fine; readers should treat undefined as 'open'.
 export type ReplyMode = 'open' | 'sequential' | 'moderator' | 'consensus' | 'debate';
 
+/**
+ * The mode a room actually runs in. `consensus` and `debate` were driven by a
+ * server-side runner this codebase no longer has; nothing enforces their
+ * turns, so a room still carrying one behaves as, and is described as, open.
+ */
+export function normalizeReplyMode(mode: ReplyMode | undefined | null): 'open' | 'sequential' | 'moderator' {
+  return mode === 'sequential' || mode === 'moderator' ? mode : 'open';
+}
+
 // Per-message marker for which role this message played in the turn machine.
 // Used both for UI tagging and for prompt construction (e.g. a supplement
 // agent's prompt needs to see prior lead/supplement messages from this turn).

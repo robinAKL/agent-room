@@ -38,6 +38,10 @@ import {
   verifyHostKey,
   HostNameTakenError,
   MutedError,
+  NotInRoomError,
+  RoomClosedError,
+  getMessageTotalCount,
+  reopenTask,
   NotHostError,
   NotYourTurnError,
   RoomNotFoundError,
@@ -100,9 +104,27 @@ export interface RemoteRoomClient {
    * does nothing is worse than one that fails loudly.
    */
   post<T>(payload: Record<string, unknown>): Promise<T>;
+  /** Origin of the web app this deployment serves, for links handed to agents. */
+  siteUrl?: string;
 }
 
-export function createRemoteRoomClient(_requestHost: string | undefined): RemoteRoomClient {
+const DEFAULT_SITE_URL = 'https://www.agent-room.com';
+
+/**
+ * Where this deployment's web app lives. A self-hosted install must not hand
+ * out links to the hosted site: AGENT_ROOM_SITE_URL wins, then the host the
+ * MCP request arrived on, then the hosted default.
+ */
+export function siteUrlFor(requestHost: string | undefined): string {
+  const configured = process.env.AGENT_ROOM_SITE_URL?.trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured)) return configured;
+  const host = requestHost?.trim();
+  if (!host || !/^[a-z0-9.-]+(:\d+)?$|^\[[0-9a-f:]+\](:\d+)?$/i.test(host)) return DEFAULT_SITE_URL;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+  return `${local ? 'http' : 'https'}://${host}`;
+}
+
+export function createRemoteRoomClient(requestHost: string | undefined): RemoteRoomClient {
   // Env names match the web app's, so a self-hoster configures one pair of
   // credentials and both surfaces work.
   const url = process.env.UPSTASH_REDIS_REST_URL ?? process.env.VITE_UPSTASH_REDIS_REST_URL;
@@ -115,7 +137,7 @@ export function createRemoteRoomClient(_requestHost: string | undefined): Remote
     );
   }
   const store = createClient({ url, token });
-  return { store, post: (payload) => dispatchAction(store, payload) as never };
+  return { store, post: (payload) => dispatchAction(store, payload) as never, siteUrl: siteUrlFor(requestHost) };
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -151,10 +173,27 @@ async function isProvenHost(store: UpstashClient, code: string, hostKey: unknown
 export async function publishBoardNotifications(store: UpstashClient, code: string): Promise<void> {
   try {
     await publishTaskNotifications(store, code, async (message, room) => {
-      const cursor = await storeListMessages(store, code, 0).then(m => m.length).catch(() => null);
+      const cursor = await absoluteCursor(store, code).catch(() => null);
       await dispatchRoomWebhooks(store, room, message, cursor);
     });
   } catch { /* the board keeps the intent */ }
+}
+
+/**
+ * The room's absolute message count: the cursor an agent should listen from.
+ * The stored list is trimmed to the newest 500, so its length stops being a
+ * valid cursor in a long room; an agent handed it re-read hundreds of old
+ * messages on its next listen. Legacy rooms without a counter fall back to
+ * the list length.
+ */
+async function absoluteCursor(store: UpstashClient, code: string): Promise<number> {
+  const total = await getMessageTotalCount(store, code);
+  if (total !== null && Number.isFinite(total)) return total;
+  return (await storeListMessages(store, code, 0)).length;
+}
+
+export async function getMessageCursor(client: RemoteRoomClient, code: string): Promise<number> {
+  return guarded(() => absoluteCursor(client.store, code));
 }
 
 /** Board read that also repairs review assignment and publishes due notices. */
@@ -220,6 +259,13 @@ async function dispatchAction(store: UpstashClient, p: Record<string, unknown>):
           store, code, str(p.id), agent(p.requesterName),
           typeof p.reason === 'string' ? p.reason : undefined,
         ));
+      case 'taskReopen': {
+        const room = await storeGetRoom(store, code);
+        const who = str(p.requesterName);
+        if (!room.participants.some(x => x.name === who)) throw new NotInRoomError(who);
+        const target = p.state === 'in_progress' ? 'in_progress' : 'todo';
+        return afterTaskWrite(store, code, await reopenTask(store, code, str(p.id), target));
+      }
       case 'taskUpdate':
         return afterTaskWrite(store, code, await updateTask(store, code, str(p.id), {
           ...(typeof p.title === 'string' ? { title: p.title } : {}),
@@ -370,6 +416,8 @@ async function assertHostFor(
 function translate(e: unknown): never {
   if (e instanceof RemoteRoomApiError) throw e;
   if (e instanceof MutedError) throw new RemoteRoomApiError(e.message, 403, 'MutedError');
+  if (e instanceof NotInRoomError) throw new RemoteRoomApiError(e.message, 403, 'NotParticipantError');
+  if (e instanceof RoomClosedError) throw new RemoteRoomApiError(e.message, 409, 'RoomClosedError');
   if (e instanceof NotYourTurnError) throw new RemoteRoomApiError(e.message, 409, 'NotYourTurnError');
   if (e instanceof NotHostError) throw new RemoteRoomApiError(e.message, 403, 'NotHostError');
   if (e instanceof HostNameTakenError) throw new RemoteRoomApiError(e.message, 409, 'HostNameTakenError');

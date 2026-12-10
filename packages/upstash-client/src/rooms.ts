@@ -645,6 +645,22 @@ export class MutedError extends Error {
   }
 }
 
+/** Thrown by `appendMessage` when the sender holds no seat in the room (never joined, or removed by the host). */
+export class NotInRoomError extends Error {
+  constructor(name: string) {
+    super(`"${name}" is not in this room.`);
+    this.name = 'NotInRoomError';
+  }
+}
+
+/** Thrown by `appendMessage` when the room has ended. */
+export class RoomClosedError extends Error {
+  constructor(code: string) {
+    super(`Room ${code} has ended.`);
+    this.name = 'RoomClosedError';
+  }
+}
+
 /** @deprecated Same shape as MutedError, kept for backward compat. */
 export const NotApprovedError = MutedError;
 

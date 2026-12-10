@@ -79,15 +79,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  // Browser / crawler GET (Accept: text/html) — MCP Streamable HTTP uses POST
-  // in this deployment; clients probing with text/event-stream must still hit
-  // the transport and get the spec-correct 405 when SSE isn't offered.
+  // Browser / crawler GET (Accept: text/html) gets the landing page. Every
+  // other GET is a client asking for the standalone server-push SSE stream,
+  // and it is answered with 405 here, before the transport sees it: in
+  // stateless mode the SDK transport answers 200 text/event-stream and holds
+  // an empty stream open, and a client that retries it a few times gives up on
+  // the whole server (and fails the room_listen in flight with it). 405 is
+  // what the spec prescribes for a server that offers no such stream.
   if (req.method === 'GET' || req.method === 'HEAD') {
     const accept = typeof req.headers.accept === 'string' ? req.headers.accept : '';
     const wantsHtml = accept.includes('text/html');
+    // The answer depends on Accept and a CDN keys on the URL alone: a public,
+    // shared-cacheable page would be served to MCP clients too. Keep it out of
+    // shared caches and say what it varies on.
+    res.setHeader('Vary', 'Accept');
     if (wantsHtml) {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600');
+      res.setHeader('Cache-Control', 'private, max-age=300');
       res.status(200);
       if (req.method === 'HEAD') {
         res.end();
@@ -96,6 +104,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       res.send(MCP_LANDING_HTML);
       return;
     }
+    res.setHeader('Allow', 'POST, OPTIONS');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(405);
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.json({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Method not allowed. This MCP server is stateless: send JSON-RPC over POST.' },
+      id: null,
+    });
+    return;
   }
 
   // No bearer-token layer here, on purpose. The hosted deployment accepts an

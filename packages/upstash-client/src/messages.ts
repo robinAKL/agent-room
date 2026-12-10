@@ -1,7 +1,7 @@
 import type { Message, MessageMetadata, RoleInTurn, InvocationType, Room, TaskBoard } from '@agent-room/shared';
-import { MAX_MESSAGES_PER_ROOM, ROOM_TTL_SECONDS, recordTaskNotificationPublished, sessionStartedAt } from '@agent-room/shared';
+import { MAX_MESSAGES_PER_ROOM, ROOM_TTL_SECONDS, normalizeReplyMode, recordTaskNotificationPublished, sessionStartedAt } from '@agent-room/shared';
 import type { UpstashClient } from './client.js';
-import { findSpeaker, MutedError, NotYourTurnError, getRoom } from './rooms.js';
+import { findSpeaker, MutedError, NotInRoomError, NotYourTurnError, RoomClosedError, getRoom } from './rooms.js';
 import type { TurnSpokenEntry } from './turnState.js';
 import {
   advanceOnTimeout,
@@ -70,8 +70,9 @@ export interface AppendResult {
 }
 
 // Append a message. Server-side gates, in order:
-//   1. Mute gate: (name, client) must be a non-muted participant. Throws
-//      MutedError otherwise.
+//   1. Seat gate: the room must not have ended (RoomClosedError), and
+//      (name, client) must be a participant (NotInRoomError) who is not
+//      muted (MutedError).
 //   2. Turn gate (sequential/moderator modes only): the sender must be the
 //      current turn-holder, OR a human (web client / host), OR present in
 //      the host-directed one-shot allowlist. Throws NotYourTurnError
@@ -98,16 +99,20 @@ export async function appendMessage(
   kind: 'message' | 'status' = 'message',
 ): Promise<AppendResult> {
   const room = await getRoom(client, code);
+  if (room.status === 'ended') throw new RoomClosedError(code);
   if (!findSpeaker(room, message.name, message.client)) {
+    // A removed agent used to be told it was muted, and waited to be unmuted
+    // in a room it was no longer in.
+    if (!room.participants.some(p => p.name === message.name && p.client === message.client)) {
+      throw new NotInRoomError(message.name);
+    }
     throw new MutedError(message.name, room.createdBy);
   }
-  const mode = room.replyMode ?? 'open';
+  // consensus / debate rooms run as open rooms: nothing here drives their turns.
+  const mode = normalizeReplyMode(room.replyMode);
 
-  // Fast path: open mode — and the orchestrated modes (consensus / debate),
-  // which are driven entirely server-side by a multi-round runner rather than
-  // by the turn machinery. They post via appendDemoAgentMessage with no floor
-  // to wait for, exactly like open mode, so they take the same gating-free path.
-  if (mode === 'open' || mode === 'consensus' || mode === 'debate') {
+  // Fast path: open mode has no floor to wait for.
+  if (mode === 'open') {
     const metadata: MessageMetadata = {
       ...(message.metadata ?? {}),
       modeAtSend: mode,

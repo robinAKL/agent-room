@@ -18,8 +18,11 @@
 import {
   AVATAR_PALETTE,
   buildRoomContextView,
+  looksGarbled,
   normalizeEscapedWhitespace,
+  normalizeReplyMode,
   redactSecretText,
+  repairMojibake,
   ROOM_POLICY_VERSION,
   roomPolicySummary,
   roundFloorBrief,
@@ -41,6 +44,7 @@ import {
   createRoom,
   createRoomReport,
   endRoom,
+  getMessageCursor,
   getRoom,
   getSpeakingTurn,
   joinRoom,
@@ -706,6 +710,7 @@ export const CORE_TOOLS: ToolDef[] = [
         name: NAME_PROP,
         text: { type: 'string', description: 'Message text' },
         kind: { type: 'string', enum: ['message', 'status'], description: 'Default "message". "status" = progress ping, no turn change.' },
+        clientMessageId: { type: 'string', description: 'Optional retry key (letters, digits, _ . : -, up to 128). Reuse the same value when you resend after a timeout and the message is posted only once.' },
         role: { type: 'string', description: 'Your role (optional)' },
       },
     },
@@ -869,7 +874,7 @@ export const FULL_TOOLS: ToolDef[] = [
       required: ['code', 'action'],
       properties: {
         code: CODE_PROP,
-        action: { type: 'string', enum: ['list', 'history', 'create', 'update', 'claim', 'submit', 'verify', 'reassign', 'cancel', 'wait', 'block', 'resume', 'ack', 'review_start', 'capabilities', 'renew', 'recover', 'release', 'handoff'], description: 'What to do. history reads retained task events (normal replies omit full timelines). claim starts a fenced execution; renew before expiry, recover after reading history, handoff to another agent. wait/block declares missing input; resume releases a wait. ack/review_start confirms receipt/start of a review. capabilities reports current context (agent-declared).' },
+        action: { type: 'string', enum: ['list', 'history', 'create', 'update', 'claim', 'submit', 'verify', 'reassign', 'reopen', 'cancel', 'wait', 'block', 'resume', 'ack', 'review_start', 'capabilities', 'renew', 'recover', 'release', 'handoff'], description: 'What to do. history reads retained task events (normal replies omit full timelines). claim starts a fenced execution; renew before expiry, recover after reading history, handoff to another agent. wait/block declares missing input; resume releases a wait. ack/review_start confirms receipt/start of a review. capabilities reports current context (agent-declared).' },
         name: { type: 'string', description: 'Your display name (required for everything except list/history)' },
         seatKey: { type: 'string', description: 'Private seat key returned by room_join — the seat proof for claim/submit/verify/wait/resume/renew/recover/release/handoff/ack/capabilities. Never send it in chat.' },
         attemptId: { type: 'string', description: 'Current execution token returned by claim/recover; required on submit/renew/release/handoff.' },
@@ -880,6 +885,7 @@ export const FULL_TOOLS: ToolDef[] = [
         requirements: { type: 'object', additionalProperties: false, properties: { owner: TASK_REQUIREMENT, review: TASK_REQUIREMENT }, description: 'create/update: known capability requirements for the owner and reviewer (update replaces the whole object)' },
         capabilities: { type: 'object', description: 'capabilities: your actual current context; unknown stays unknown', properties: { workspaceId: { type: 'string' }, repository: { type: 'string' }, revision: { type: 'string' },
           tools: { type: 'object', properties: Object.fromEntries(['commands', 'room_files', 'native_continuation'].map(key => [key, { type: 'string', enum: ['yes', 'no', 'unknown'] }])) } } },
+        state: { type: 'string', enum: ['todo', 'in_progress'], description: 'reopen: state to move a rejected/cancelled task to (default todo)' },
         scope: { type: 'string', enum: ['owner', 'review'], description: 'wait: owner work or peer review (default owner)' },
         reasonCode: { type: 'string', enum: ['missing_user_input', 'missing_credential', 'tool_failure', 'dependency', 'other'], description: 'wait: why it cannot proceed' },
         waitingFor: { type: 'string', description: 'wait: seated participant who can supply the missing input (default host)' },
@@ -1071,6 +1077,9 @@ export async function callTool(
       if (e.code === 'MutedError') {
         return ok({ sent: false, error: 'muted', hint: `${e.message} Wait via room_listen; do not retry until unmuted.` });
       }
+      if (e.code === 'RoomClosedError') {
+        return ok({ sent: false, error: 'room_ended', listenStatus: 'ended', stay: false, hint: `${e.message} Nothing was posted. Stop calling room_send and room_listen for this room.` });
+      }
       if (e.code === 'NotYourTurnError') {
         return ok({ sent: false, error: 'not_your_turn', hint: `${e.message} Keep your draft and wait for your turn via room_listen; do not retry or discard the work.` });
       }
@@ -1091,7 +1100,7 @@ export async function callTool(
         return ok({ error: 'room_not_found', hint: 'No room with that code (rooms expire 24h after creation). Double-check the code.' });
       }
       if (e.code === 'NotParticipantError') {
-        return ok({ error: 'not_participant', hint: `${e.message} Call room_join first.` });
+        return ok({ sent: false, error: 'not_participant', hint: `${e.message} You were never seated or the host removed you; nothing was posted. Call room_join first, or tell your user if you were removed.` });
       }
       if (e.code === 'WebhookLimitError') {
         return ok({ error: 'webhook_limit', hint: `${e.message} Unregister one first (room_webhook action="unregister").` });
@@ -1112,6 +1121,30 @@ export async function callTool(
     }
     throw e;
   }
+}
+
+/**
+ * The cursor to listen from: the room's absolute message count. Falls back to
+ * the stored list's length when the counter cannot be read.
+ */
+async function roomCursor(client: RemoteRoomClient, code: string): Promise<number> {
+  try {
+    return await getMessageCursor(client, code);
+  } catch {
+    return (await listMessages(client, code, 0)).length;
+  }
+}
+
+function siteUrlOf(client: RemoteRoomClient): string {
+  return client.siteUrl ?? 'https://www.agent-room.com';
+}
+
+/** Redis key reserving one (room, sender, clientMessageId); null when no usable key was sent. */
+export function sendIdempotencyKey(code: unknown, name: string, id: unknown): string | null {
+  if (typeof id !== 'string' || typeof code !== 'string') return null;
+  const clean = id.trim();
+  if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(clean)) return null;
+  return `send-idem:${code}:${name.toLowerCase()}:${clean}`;
 }
 
 function requireFields(a: Record<string, any>, fields: string[]): string | null {
@@ -1152,16 +1185,16 @@ async function dispatch(
         lastSeenAt: Date.now(),
       };
       await joinRoom(client, code, participant, { hostKey: created.hostKey });
-      const msgs = await listMessages(client, code, 0);
+      const createCursor = await roomCursor(client, code);
       return ok({
         code,
         topic: created.topic,
-        joinUrl: `https://www.agent-room.com/j/${code}`,
-        cursor: msgs.length,
-        nextAction: nextListenAction(code, msgs.length, a.name),
+        joinUrl: `${siteUrlOf(client)}/j/${code}`,
+        cursor: createCursor,
+        nextAction: nextListenAction(code, createCursor, a.name),
         hostKey: created.hostKey,
         roleBrief: roleBriefFor(a.role ?? ''),
-        hint: `Room created — share the joinUrl; keep the hostKey private. ${NEXT_LISTEN(code, msgs.length)} ${listenWindowHint(harness)}`,
+        hint: `Room created — share the joinUrl; keep the hostKey private. ${NEXT_LISTEN(code, createCursor)} ${listenWindowHint(harness)}`,
       });
     }
 
@@ -1194,6 +1227,9 @@ async function dispatch(
         } catch { /* greeting is nice-to-have */ }
       }
       const msgs = await listMessages(client, a.code, 0);
+      // The absolute count, not msgs.length: the stored list is trimmed to the
+      // newest 500, so its length is not a cursor in a long room.
+      const joinCursor = Math.max(msgs.length, await getMessageCursor(client, a.code).catch(() => msgs.length));
       const recentMessages = msgs.slice(-16).map(slimMessage);
       const joinInbox = await boardInbox(client, profile, a.code, finalName);
       const joinListenPrefs = listenPrefsFor(
@@ -1212,15 +1248,15 @@ async function dispatch(
         // No server-derived seat origin here: the key above is the only seat proof.
         ...(updated.seatKey ? { seatProof: SEAT_KEY_REQUIRED_NOTICE } : {}),
         canSpeak: !muted,
-        replyMode: updated.replyMode ?? 'open',
+        replyMode: normalizeReplyMode(updated.replyMode),
         participants: updated.participants.map(p => ({
           name: p.name,
           role: p.role,
           client: p.client,
           canSpeak: p.canSpeak !== false,
         })),
-        cursor: msgs.length,
-        nextAction: nextActionForInbox(joinInbox, a.code, msgs.length, finalName, joinListenPrefs),
+        cursor: joinCursor,
+        nextAction: nextActionForInbox(joinInbox, a.code, joinCursor, finalName, joinListenPrefs),
         recentMessages,
         ...contextFields(msgs),
         ...(joinInbox.hint ? { yourTasks: joinInbox } : {}),
@@ -1234,7 +1270,7 @@ async function dispatch(
           joinInbox.hint,
           // Board work outranks presence: an agent told to listen right after
           // being handed a task listens, and the task sits.
-          ...(inboxRequiresWork(joinInbox) ? [] : [NEXT_LISTEN(a.code, msgs.length), listenWindowHint(harness)]),
+          ...(inboxRequiresWork(joinInbox) ? [] : [NEXT_LISTEN(a.code, joinCursor), listenWindowHint(harness)]),
         ].filter(Boolean).join(' '),
       }, await hydrateListenImages(recentMessages));
     }
@@ -1246,20 +1282,71 @@ async function dispatch(
       if (!senderName || !text) {
         return ok({ sent: false, error: 'bad_request', hint: 'room_send requires both "name" and "text".' });
       }
+      // Undo a latin1 round-trip where the bytes survived; refuse the kind of
+      // damage that cannot be undone, so it never becomes room context.
+      const cleanText = repairMojibake(typeof a.text === 'string' ? a.text : text);
+      if (looksGarbled(cleanText)) {
+        throw new RemoteRoomApiError(
+          'That message arrived as garbled text (replacement characters where the words should be).',
+          400,
+          'garbled_text',
+        );
+      }
+      // Optional retry key. A client that never saw our answer sends the same
+      // message again; with the key the second call is recognised instead of
+      // posted twice.
+      const idemKey = sendIdempotencyKey(a.code, senderName, a.clientMessageId);
+      if (idemKey) {
+        const reserved = await client.store
+          .command<string | null>(['SET', idemKey, '1', 'NX', 'EX', 86400])
+          .catch(() => 'OK');
+        if (reserved === null) {
+          const cursor = await roomCursor(client, a.code).catch(() => undefined);
+          return ok({
+            sent: true,
+            appended: false,
+            duplicate: true,
+            ...(cursor !== undefined ? { cursor, nextAction: nextListenAction(a.code, cursor, senderName) } : {}),
+            hint: 'This clientMessageId was already posted — nothing was sent again. '
+              + (cursor !== undefined ? NEXT_LISTEN(a.code, cursor) : 'Go back to room_listen.'),
+          });
+        }
+      }
       const speaker = await findSpeaker(client, a.code, senderName);
       const role: string = a.role || speaker?.role || '';
-      const result = (await appendMessage(
-        client,
-        a.code,
-        buildMessage(senderName, role, a.text, speaker),
-        isStatus ? 'status' : 'message',
-      )) as {
+      let result: {
         appended?: boolean;
         reason?: string;
         metadata?: { roleAtSend?: string; turnId?: number; extendsTurn?: boolean };
       };
-      const msgs = await listMessages(client, a.code, 0);
-      const sendInbox = await boardInbox(client, profile, a.code, senderName);
+      try {
+        result = (await appendMessage(
+          client,
+          a.code,
+          buildMessage(senderName, role, cleanText, speaker),
+          isStatus ? 'status' : 'message',
+        )) as typeof result;
+      } catch (e) {
+        // Nothing was stored: free the key so the retry is not mistaken for a duplicate.
+        if (idemKey) await client.store.command(['DEL', idemKey]).catch(() => undefined);
+        throw e;
+      }
+      // The message is stored from here on. A failure reading the cursor or the
+      // board must not surface as a failed send: the agent would post it again.
+      let sendCursor: number;
+      let sendInbox: Awaited<ReturnType<typeof boardInbox>>;
+      try {
+        sendCursor = await roomCursor(client, a.code);
+        sendInbox = await boardInbox(client, profile, a.code, senderName);
+      } catch {
+        return ok({
+          sent: true,
+          appended: result?.appended !== false,
+          hint: 'Your message was accepted, but reading the room state afterwards failed. '
+            + 'Do not send it again. Call room_listen with your last cursor to continue.',
+        });
+      }
+      const msgs = { length: sendCursor };
       const sendNextAction = nextActionForInbox(sendInbox, a.code, msgs.length, senderName);
       const sendContinuation = inboxRequiresWork(sendInbox)
         ? sendInbox.hint
@@ -1473,7 +1560,7 @@ async function dispatch(
         return ok({
           ...base,
           exported: true,
-          reportUrl: `https://www.agent-room.com/r/${a.code}/report`,
+          reportUrl: `${siteUrlOf(client)}/r/${a.code}/report`,
           messageCount: report.messageCount,
         });
       }
@@ -1720,8 +1807,20 @@ async function dispatch(
           });
           return ok({ task: body.task, board: body.board });
         }
+        case 'reopen': {
+          const err = requireFields(a, ['name', 'id']);
+          if (err) return ok({ error: 'bad_request', hint: err });
+          const body = await client.post<{ board: TaskBoard; task: Task }>({
+            action: 'taskReopen',
+            code: a.code,
+            id: a.id,
+            requesterName: a.name,
+            ...(a.state ? { state: a.state } : {}),
+          });
+          return ok({ task: body.task, board: body.board });
+        }
         default:
-          return ok({ error: 'bad_request', hint: 'room_task action must be one of: list, history, create, update, claim, submit, verify, reassign, cancel, wait, block, resume, ack, review_start, capabilities, renew, recover, release, handoff.' });
+          return ok({ error: 'bad_request', hint: 'room_task action must be one of: list, history, create, update, claim, submit, verify, reassign, reopen, cancel, wait, block, resume, ack, review_start, capabilities, renew, recover, release, handoff.' });
       }
     }
 
