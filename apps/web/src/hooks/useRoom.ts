@@ -14,17 +14,39 @@ import {
   appendMessage,
   updatePresence,
   getMessageTotalCount,
+  RoomNotFoundError,
 } from '@agent-room/upstash-client';
+import { createOfflineTracker } from '../lib/offlineDebounce.js';
 import { ENV } from '../env.js';
 
 interface UseRoomState {
   room: Room | null;
   messages: Message[];
   error: string | null;
+  /** Polls are failing but the room is still on screen; cleared by the next success. */
+  offline: boolean;
 }
 
 export function useRoom(code: string, selfName: string) {
-  const [state, setState] = useState<UseRoomState>({ room: null, messages: [], error: null });
+  const [state, setState] = useState<UseRoomState>({ room: null, messages: [], error: null, offline: false });
+  // A failed poll used to replace the whole room with a red error that never
+  // went away, even though the next poll a second later would have worked.
+  // Once the room has loaded, a failure only raises the "reconnecting" banner
+  // (after a short streak, see lib/offlineDebounce); the room stays readable
+  // and polling carries on. A room that is really gone still shows the error.
+  const loadedRef = useRef(false);
+  const offlineRef = useRef(createOfflineTracker());
+  const pollFailed = useCallback((e: unknown) => {
+    if (loadedRef.current && !(e instanceof RoomNotFoundError)) {
+      if (offlineRef.current.fail()) setState(s => (s.offline ? s : { ...s, offline: true }));
+      return;
+    }
+    setState(s => ({ ...s, error: String(e) }));
+  }, []);
+  const pollOk = useCallback(() => {
+    offlineRef.current.ok();
+    setState(s => (s.offline ? { ...s, offline: false } : s));
+  }, []);
   const cursor = useRef(0);
   const clientRef = useRef(createClient(ENV.upstash));
 
@@ -57,6 +79,7 @@ export function useRoom(code: string, selfName: string) {
     console.debug(traceTag, 'pullMessages.fire', { cursor: cursor.current, t: startedAt });
     try {
       const fresh = await listMessages(clientRef.current, code, cursor.current);
+      pollOk();
       console.debug(traceTag, 'pullMessages.fetched', {
         fresh: fresh.length,
         ms: Date.now() - startedAt,
@@ -112,20 +135,22 @@ export function useRoom(code: string, selfName: string) {
       });
     } catch (e) {
       console.debug(traceTag, 'pullMessages.error', e);
-      setState(s => ({ ...s, error: String(e) }));
+      pollFailed(e);
     } finally {
       inFlightRef.current = null;
     }
-  }, [code]);
+  }, [code, pollFailed, pollOk]);
 
   const pullRoom = useCallback(async () => {
     try {
       const r = await getRoom(clientRef.current, code);
+      loadedRef.current = true;
+      pollOk();
       setState(s => ({ ...s, room: r }));
     } catch (e) {
-      setState(s => ({ ...s, error: String(e) }));
+      pollFailed(e);
     }
-  }, [code]);
+  }, [code, pollFailed, pollOk]);
 
   // Reset polling state to a clean slate and refetch from cursor 0. Used by
   // the visibilitychange handler (so a backgrounded tab returning gets a
@@ -150,15 +175,19 @@ export function useRoom(code: string, selfName: string) {
       ]);
       // Match server-side logical cursor (counter) so polling stays correct after LTRIM; legacy rooms fall back.
       cursor.current = total ?? fresh.length;
-      setState({ room: r, messages: fresh, error: null });
+      loadedRef.current = true;
+      offlineRef.current.ok();
+      setState({ room: r, messages: fresh, error: null, offline: false });
     } catch (e) {
-      setState(s => ({ ...s, error: String(e) }));
+      pollFailed(e);
     }
-  }, [code]);
+  }, [code, pollFailed]);
 
   useEffect(() => {
     cursor.current = 0;
-    setState({ room: null, messages: [], error: null });
+    loadedRef.current = false;
+    offlineRef.current.ok();
+    setState({ room: null, messages: [], error: null, offline: false });
 
     let msgTimer: ReturnType<typeof setInterval> | null = null;
     let roomTimer: ReturnType<typeof setInterval> | null = null;
