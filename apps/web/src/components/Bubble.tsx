@@ -1,5 +1,5 @@
 import { Avatar } from './Avatar.js';
-import { useMemo, type ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import type { Message, MessageAttachment } from '@agent-room/shared';
 import { normalizeEscapedWhitespace } from '@agent-room/shared';
 
@@ -12,7 +12,25 @@ interface Props {
   ambiguousNames?: Set<string>;
 }
 
-export function Bubble({ message, self, ambiguousNames }: Props) {
+/**
+ * Names held by more than one client in the room ("Robin" on web and as an
+ * agent), which bubbles show as "Robin · web" / "Robin · cc".
+ */
+export function ambiguousParticipantNames(participants: ReadonlyArray<{ name: string; client: string }>): Set<string> {
+  const byName = new Map<string, Set<string>>();
+  for (const p of participants) {
+    if (!byName.has(p.name)) byName.set(p.name, new Set());
+    byName.get(p.name)!.add(p.client);
+  }
+  const ambiguous = new Set<string>();
+  for (const [name, clients] of byName) if (clients.size > 1) ambiguous.add(name);
+  return ambiguous;
+}
+
+// Memoized: the room re-renders on every keystroke in the draft box, and a
+// long history must not re-render with it. Props are a message object that
+// keeps its identity, a boolean, and a set the room keeps stable.
+export const Bubble = memo(function Bubble({ message, self, ambiguousNames }: Props) {
   if (message.type === 'sys') {
     return (
       <div className="mx-auto max-w-[min(620px,92%)] rounded-full border border-border-faint bg-surface px-3 py-1.5 text-center text-[11px] font-semibold text-ink-soft shadow-sm">
@@ -44,7 +62,7 @@ export function Bubble({ message, self, ambiguousNames }: Props) {
       </div>
     </div>
   );
-}
+});
 
 function systemEventLabel(message: Message): string {
   const eventType = message.metadata?.eventType;
