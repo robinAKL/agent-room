@@ -799,7 +799,7 @@ export function Room() {
   }
 
   return (
-    <div className="h-full flex items-center justify-center p-0 sm:px-3 sm:py-4">
+    <div className="flex h-[100svh] items-center justify-center p-0 sm:p-2">
       {/* A failed poll no longer replaces the room with an error: the room
           stays readable while polling retries, and this clears itself on the
           next success. */}
@@ -815,7 +815,7 @@ export function Room() {
           </button>
         </div>
       )}
-      <div className="w-full max-w-7xl h-full sm:h-[88vh] grid grid-rows-[auto_auto_1fr] bg-surface border-0 sm:border border-border rounded-none sm:rounded-xl shadow-none sm:shadow-card overflow-hidden">
+      <div className="w-full max-w-[min(100%,1600px)] min-w-0 h-full flex flex-col bg-surface border-0 sm:border border-border rounded-none sm:rounded-xl shadow-none sm:shadow-card overflow-hidden">
         <header className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-b border-border-faint flex justify-between items-center bg-surface shrink-0">
           <div className="min-w-0 flex items-center gap-2.5 sm:gap-3">
             <AgentRoomLogo showWordmark={false} markClassName="h-7 w-7 sm:h-8 sm:w-8" />
@@ -896,7 +896,7 @@ export function Room() {
           })}
         </div>
 
-        <div className="min-h-0 min-w-0 overflow-x-hidden grid lg:grid-cols-[260px_minmax(0,1fr)_340px] bg-surface-soft">
+        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden grid grid-cols-1 grid-rows-[minmax(0,1fr)] lg:grid-cols-[232px_minmax(0,1fr)_344px] bg-surface-soft">
           <aside className={`${mobilePanel === 'people' ? 'flex' : 'hidden'} lg:flex min-h-0 min-w-0 flex-col border-r border-border-faint bg-surface`}>
             <div className="p-4 border-b border-border-faint">
               <h2 className="hidden lg:block text-sm font-semibold leading-snug">{room.topic}</h2>
@@ -1015,7 +1015,7 @@ export function Room() {
                   return (
                     <div
                       key={`${p.name}-${p.client}`}
-                      className={`relative flex items-center gap-2 rounded-lg border px-2.5 py-2 transition ${rowFade} ${thinking ? 'agent-fx-thinking' : ''} ${isMuted ? 'border-amber-300 bg-amber-50/60' : 'border-border-faint bg-surface-softer'}`}
+                      className={`relative flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 transition ${rowFade} ${thinking ? 'agent-fx-thinking' : ''} ${isMuted ? 'border-amber-300 bg-amber-50/60' : 'border-border-faint bg-surface-softer'}`}
                     >
                       <span
                         key={reaction?.key ?? 'still'}
@@ -1051,7 +1051,7 @@ export function Room() {
                         the viewer is actually the host.
                       */}
                       {(canAsk || canMuteToggle || canKick) && (
-                        <div className="flex items-center gap-1">
+                        <div className="flex w-full items-center justify-end gap-1 lg:pl-7">
                           {canAsk && (
                             <button
                               onClick={() => { void handleAskAgent(p); }}

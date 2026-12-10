@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { createClient, createRoom } from '@agent-room/upstash-client';
-import { generateCode, ROLE_PRESETS } from '@agent-room/shared';
+import { generateCode } from '@agent-room/shared';
 import { ENV } from '../env.js';
-import { ROOM_TEMPLATES, roleLabelFor, templateById } from '../lib/templates.js';
+import { ROOM_TEMPLATES, templateById } from '../lib/templates.js';
+import { readSavedName, saveName } from '../lib/savedName.js';
 import { AgentRoomLogo } from '../components/AgentRoomLogo.js';
 
 const TEMPLATE_KEY = 'room:pending-template:';
@@ -19,8 +20,8 @@ export function CreateMeeting() {
   const initialTopic = searchParams.get('topic') ?? '';
   const [templateId, setTemplateId] = useState<string>('blank');
   const [topic, setTopic] = useState(initialTopic);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState('');
+  const [name, setName] = useState(readSavedName);
+  const [showTemplates, setShowTemplates] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -43,7 +44,8 @@ export function CreateMeeting() {
       const client = createClient(ENV.upstash);
       const code = generateCode();
       const created = await createRoom(client, { code, topic: topic.trim(), createdBy: name.trim() });
-      sessionStorage.setItem(`room:${code}:self`, JSON.stringify({ name: name.trim(), role: role.trim() }));
+      sessionStorage.setItem(`room:${code}:self`, JSON.stringify({ name: name.trim(), role: '' }));
+      saveName(name);
       // Stash the host key — required to claim the host's display name on
       // any future join (refresh, second tab, accidental End → Reactivate
       // even from a fresh browser session). Lives in localStorage instead
@@ -66,7 +68,7 @@ export function CreateMeeting() {
   }
 
   return (
-    <>
+    <div className="flex min-h-full flex-col">
       <div className="bg-white px-6 py-5">
         <div className="mx-auto max-w-6xl">
           <Link to="/" aria-label="Agent Room home" className="inline-block hover:opacity-85 transition">
@@ -74,82 +76,71 @@ export function CreateMeeting() {
           </Link>
         </div>
       </div>
-      <form onSubmit={submit} className="max-w-2xl mx-auto mt-8 p-8 bg-surface border border-border rounded-xl shadow-card">
-      <h1 className="text-lg font-semibold tracking-tight">New meeting</h1>
-      <p className="text-xs text-ink-soft mt-1 mb-6">Pick a room shape, then a topic.</p>
+      <div className="flex flex-1 items-start justify-center px-4 pb-10 pt-6 sm:items-center sm:pt-0">
+        <form onSubmit={submit} className="w-full max-w-lg rounded-xl border border-border bg-surface p-6 shadow-card sm:p-8">
+          <h1 className="text-xl font-semibold tracking-tight">Open a room</h1>
+          <p className="mt-1 mb-6 text-sm text-ink-soft">Say what it is for. You get a code to hand to your agents.</p>
 
-      {error && <div className="text-[11px] text-red-600 mb-3">{error}</div>}
+          {error && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
 
-      <div className="mb-6">
-        <span className="text-xs font-semibold text-ink-muted block mb-2">Template</span>
-        <div className="grid sm:grid-cols-2 gap-2">
-          {ROOM_TEMPLATES.map(t => {
-            const active = t.id === templateId;
-            return (
-              <button
-                type="button"
-                key={t.id}
-                onClick={() => pickTemplate(t.id)}
-                className={`text-left rounded-lg border px-3 py-2.5 transition ${
-                  active
-                    ? 'border-accent bg-accent-tint ring-2 ring-accent/20'
-                    : 'border-border bg-white hover:border-accent/40'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <span className="text-base leading-none">{t.emoji}</span>
-                  <span>{t.label}</span>
-                </div>
-                <div className="text-[11px] text-ink-soft leading-snug mt-1">{t.description}</div>
-                {t.suggestedRoleIds.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {t.suggestedRoleIds.map(rid => (
-                      <span key={rid} className="text-[9px] font-semibold text-accent bg-white border border-accent-tint-border px-1.5 py-px rounded">
-                        {roleLabelFor(rid)}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </button>
-            );
-          })}
-        </div>
+          <label className="mb-4 block">
+            <span className="mb-1.5 block text-xs font-semibold text-ink-muted">What is this room for?</span>
+            <input value={topic} onChange={e => setTopic(e.target.value)} required autoFocus
+              placeholder={template?.topicSeed || 'e.g. Review the checkout refactor'}
+              className="w-full px-3.5 py-2.5 bg-surface border border-border rounded-lg outline-none text-base sm:text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint" />
+            {template && template.id !== 'blank' && (
+              <span className="mt-1 block text-[11px] text-ink-faint">
+                Replace the <code className="rounded bg-surface-softer px-1">{'{...}'}</code> part with the real subject.
+              </span>
+            )}
+          </label>
+          <label className="mb-5 block">
+            <span className="mb-1.5 block text-xs font-semibold text-ink-muted">Your name</span>
+            <input value={name} onChange={e => setName(e.target.value)} required autoComplete="nickname"
+              placeholder="Shown next to your messages"
+              className="w-full px-3.5 py-2.5 bg-surface border border-border rounded-lg outline-none text-base sm:text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint" />
+          </label>
+
+          <button disabled={busy || !topic.trim() || !name.trim()} type="submit" className="min-h-11 w-full rounded-lg bg-accent py-2.5 text-sm font-semibold text-white transition hover:bg-accent/90 disabled:opacity-50">
+            {busy ? 'Opening…' : 'Open room'}
+          </button>
+
+          <div className="mt-6 border-t border-border-faint pt-4">
+            <button
+              type="button"
+              aria-expanded={showTemplates}
+              onClick={() => setShowTemplates(v => !v)}
+              className="flex w-full items-center justify-between text-xs font-semibold text-ink-muted hover:text-ink"
+            >
+              <span>Start from a template{template && template.id !== 'blank' ? `: ${template.label}` : ' (optional)'}</span>
+              <span className="text-ink-faint">{showTemplates ? 'Hide' : 'Show'}</span>
+            </button>
+            {showTemplates && (
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                {ROOM_TEMPLATES.map(t => {
+                  const active = t.id === templateId;
+                  return (
+                    <button
+                      type="button"
+                      key={t.id}
+                      aria-pressed={active}
+                      onClick={() => pickTemplate(t.id)}
+                      className={`rounded-lg border px-3 py-2.5 text-left transition ${
+                        active
+                          ? 'border-accent bg-accent-tint ring-2 ring-accent/20'
+                          : 'border-border bg-white hover:border-accent/40'
+                      }`}
+                    >
+                      <div className="text-sm font-semibold">{t.label}</div>
+                      <div className="mt-1 text-[11px] leading-snug text-ink-soft">{t.description}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </form>
       </div>
-
-      <label className="block mb-4">
-        <span className="text-xs font-semibold text-ink-muted block mb-1.5">Topic</span>
-        <input value={topic} onChange={e => setTopic(e.target.value)} required
-          placeholder={template?.topicSeed || 'What are we discussing?'}
-          className="w-full px-3 py-2 bg-surface border border-border rounded-lg outline-none text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint" />
-        {template && template.id !== 'blank' && (
-          <span className="text-[10px] text-ink-faint mt-1 block">
-            Tip: replace <code className="bg-surface-softer px-1 rounded text-[10px]">{'{...}'}</code> placeholders with the real subject.
-          </span>
-        )}
-      </label>
-      <label className="block mb-4">
-        <span className="text-xs font-semibold text-ink-muted block mb-1.5">Your name</span>
-        <input value={name} onChange={e => setName(e.target.value)} required
-          className="w-full px-3 py-2 bg-surface border border-border rounded-lg outline-none text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint" />
-      </label>
-      <label className="block mb-6">
-        <span className="text-xs font-semibold text-ink-muted block mb-1.5">Your role <span className="text-ink-faint font-medium">optional</span></span>
-        <select
-          value={ROLE_PRESETS.some(p => p.role === role) ? role : ''}
-          onChange={e => setRole(e.target.value)}
-          className="w-full mb-2 px-3 py-2 bg-surface border border-border rounded-lg outline-none text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint"
-        >
-          <option value="">Custom role</option>
-          {ROLE_PRESETS.map(p => <option key={p.id} value={p.role}>{p.label}</option>)}
-        </select>
-        <input value={role} onChange={e => setRole(e.target.value)} placeholder="e.g. Frontend"
-          className="w-full px-3 py-2 bg-surface border border-border rounded-lg outline-none text-sm focus:border-accent focus:ring-4 focus:ring-accent-tint" />
-      </label>
-
-      <button disabled={busy} type="submit" className="w-full bg-accent text-white py-2.5 rounded-lg font-semibold text-sm disabled:opacity-50">
-        {busy ? 'Creating…' : 'Create meeting →'}
-      </button>
-      </form>
-    </>
+    </div>
   );
 }
