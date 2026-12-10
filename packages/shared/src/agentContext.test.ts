@@ -9,9 +9,8 @@ describe('open-source room policy', () => {
     expect(policy).not.toContain('Five phases');
     expect(roundFloorBrief('sequential', 1, false)).toContain('__no_addition__');
   });
-  it.each(['consensus', 'debate'])('preserves the %s contract', mode => {
-    expect(roomPolicySummary(mode)).toContain('Round 1');
-    expect(roomPolicySummary(mode)).toContain('Round 2');
+  it.each(['consensus', 'debate'])('describes a legacy %s room as the open room it runs as', mode => {
+    expect(roomPolicySummary(mode)).toBe(roomPolicySummary('open'));
   });
   it('separates initial open discussion from agreed execution', () => {
     expect(roomPolicySummary('open')).toContain('before claiming or implementing');

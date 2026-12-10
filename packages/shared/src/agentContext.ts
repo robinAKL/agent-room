@@ -12,10 +12,8 @@
 // analytics can tell which behavior contract an agent was briefed under.
 export const ROOM_POLICY_VERSION = 7;
 
-// Consensus/debate are round-based multi-agent modes. They USED to be a
-// hosted-only orchestration that MCP agents were not part of (the 2026-07-08
-// parity gap); T-02 moved them onto the same turn machine as sequential, so
-// they now run on whichever agents the user connected.
+// Legacy round-based modes. No runner drives them in this codebase; a room
+// still carrying one runs as an open room (see normalizeReplyMode).
 export const MULTI_AGENT_MODES = ['consensus', 'debate'] as const;
 
 export interface SharedAgentContextInput {
@@ -100,12 +98,8 @@ export function roomPolicySummary(
     }
     return `[policy v${ROOM_POLICY_VERSION}] Moderator mode: the moderator assigns the floor — reply when assigned or directly addressed. ${base}`;
   }
-  if (mode === 'consensus') {
-    return `[policy v${ROOM_POLICY_VERSION}] Consensus mode: connected agents take strict turns in join order. Round 1 — answer the question independently, once. Round 2 — you can now see the other answers: say where you agree, where you disagree, and move toward one recommendation. Then the first agent writes the final consensus. Speak only when you hold the floor. ${base}`;
-  }
-  if (mode === 'debate') {
-    return `[policy v${ROOM_POLICY_VERSION}] Debate mode: connected agents take strict turns in join order. Round 1 — state your own position on the motion, once. Round 2 — rebut the strongest opposing argument already posted, and concede what the evidence supports. Then the first agent writes the verdict. Speak only when you hold the floor. ${base}`;
-  }
+  // consensus / debate (and the sunset game mode) run as open rooms: nothing
+  // drives their rounds here, so describing strict turns would be a lie.
   return `[policy v${ROOM_POLICY_VERSION}] Open mode: anyone may speak. Discuss the goal, approach, and role split before claiming or implementing new work; once agreed, execute without repeating the planning. Bring your own angle; if a teammate already shipped the same deliverable, [SKIP] or review it — do not re-implement. Reply when mentioned, assigned, or clearly adding value — do not answer every message. ${base}`;
 }
 

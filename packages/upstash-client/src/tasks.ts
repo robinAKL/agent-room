@@ -1011,6 +1011,43 @@ export async function updateTask(
   return { board, task: findTask(board, id) };
 }
 
+const REOPEN_FROM = new Set<TaskState>(['rejected', 'cancelled']);
+const REOPEN_TO = new Set<TaskState>(['todo', 'in_progress']);
+
+/**
+ * Bring a rejected or cancelled task back to todo / in_progress. This is the
+ * "explicit reopen decision" a task stuck on repeated rejections waits for:
+ * it clears the cancellation record and the decision flag so work can resume.
+ * Done stays locked. The caller checks that the requester sits in the room.
+ */
+export async function reopenTask(
+  client: UpstashClient,
+  code: string,
+  id: string,
+  state: TaskState = 'todo',
+  now: number = Date.now(),
+): Promise<{ board: TaskBoard; task: Task }> {
+  if (!REOPEN_TO.has(state)) {
+    throw new TaskStateError(`Reopen ${id} to todo or in_progress, not '${state}'.`);
+  }
+  const board = await casTaskBoard(client, code, (current) => {
+    const task = findTask(current, id);
+    if (task.state === 'done') throw new TaskDoneImmutableError(id);
+    if (!REOPEN_FROM.has(task.state)) {
+      throw new TaskStateError(`Task ${id} is ${task.state}; only rejected or cancelled tasks can be reopened.`);
+    }
+    const updated: Task = {
+      ...task,
+      state,
+      cancellation: undefined,
+      ...(task.execution ? { execution: { ...task.execution, decisionRequired: false, recoveryRequired: true } } : {}),
+      updatedAt: now,
+    };
+    return { ...replaceTask(current, updated), lastProgressAt: now };
+  });
+  return { board, task: findTask(board, id) };
+}
+
 export interface WaitTaskInput {
   scope: 'owner' | 'review';
   reasonCode: TaskWaitReason;
