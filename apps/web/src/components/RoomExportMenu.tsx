@@ -59,6 +59,8 @@ export function RoomExportMenu({ room, messages, tasks, firstSeq = 1, reportBusy
       );
       showToast(docsFetchFailed ? 'Downloaded archive (.zip) — live docs unavailable' : 'Downloaded room archive (.zip)');
       setOpen(false);
+    } catch {
+      showToast('Export failed — check your connection and try again');
     } finally {
       busyRef.current = false;
       setExportBusy(null);
@@ -85,8 +87,10 @@ export function RoomExportMenu({ room, messages, tasks, firstSeq = 1, reportBusy
         new Blob([md], { type: 'text/markdown;charset=utf-8' }),
         buildExportFilename(room.topic, room.code, 'md', now),
       );
-      showToast('Downloaded Markdown transcript (.md)');
+      showToast(docsFetchFailed ? 'Downloaded Markdown (.md) — live docs unavailable' : 'Downloaded Markdown transcript (.md)');
       setOpen(false);
+    } catch {
+      showToast('Export failed — check your connection and try again');
     } finally {
       busyRef.current = false;
       setExportBusy(null);
@@ -115,6 +119,8 @@ export function RoomExportMenu({ room, messages, tasks, firstSeq = 1, reportBusy
       );
       showToast(docsFetchFailed ? 'Downloaded JSON (.json) — live docs unavailable' : 'Downloaded JSON backup (.json)');
       setOpen(false);
+    } catch {
+      showToast('Export failed — check your connection and try again');
     } finally {
       busyRef.current = false;
       setExportBusy(null);

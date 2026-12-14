@@ -326,6 +326,8 @@ export function buildCombinedMarkdown(input: RoomExportInput): string {
  * Keeps `schemaVersion: 1` (without a `docs` property) when a room has no live
  * documents so existing exports stay byte-identical; bumps `schemaVersion` to 2
  * and includes allowlisted `docs` entries when live documents are present.
+ * When fetching docs failed, it also uses v2 and sets `docsFetchFailed: true`
+ * so a reader of the file can tell `docs` may be incomplete (or empty).
  */
 export function buildSanitizedExportJson(input: RoomExportInput): string {
   const { room, messages, tasks } = input;
@@ -361,7 +363,7 @@ export function buildSanitizedExportJson(input: RoomExportInput): string {
       : m
   ));
 
-  const payload = docs.length > 0
+  const payload = docs.length > 0 || input.docsFetchFailed
     ? {
         schemaVersion: 2,
         exportedAt,
@@ -370,6 +372,7 @@ export function buildSanitizedExportJson(input: RoomExportInput): string {
         messages: sanitizedMessages,
         tasks,
         docs: docs.map(sanitizeExportDoc),
+        ...(input.docsFetchFailed ? { docsFetchFailed: true } : {}),
       }
     : {
         schemaVersion: 1,
@@ -449,7 +452,7 @@ export function buildRoomArchiveZip(input: RoomExportInput): Uint8Array {
       ...docEntries.map(({ doc, filename }) => ({
         name: `docs/${filename}`,
         content: doc.content,
-        modifiedAt: exportedAt,
+        modifiedAt: new Date(doc.updatedAt),
       })),
     ],
     exportedAt,

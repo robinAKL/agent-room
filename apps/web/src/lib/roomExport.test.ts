@@ -413,5 +413,56 @@ describe('roomExport', () => {
     });
     expect(md).toContain('## Discussion');
     expect(md).toContain('Live documents could not be fetched');
+
+    // JSON marks the failure instead of looking like a room with no docs
+    const failedJson = JSON.parse(buildSanitizedExportJson({
+      room: sampleRoom,
+      messages: sampleMessages,
+      tasks: sampleTasks,
+      docs: totalFail.docs,
+      docsFetchFailed: totalFail.docsFetchFailed,
+      exportedAt: fixedDate,
+    })) as { schemaVersion: number; docs: unknown[]; docsFetchFailed?: boolean };
+    expect(failedJson.schemaVersion).toBe(2);
+    expect(failedJson.docs).toEqual([]);
+    expect(failedJson.docsFetchFailed).toBe(true);
+
+    const partialJson = JSON.parse(buildSanitizedExportJson({
+      room: sampleRoom,
+      messages: sampleMessages,
+      tasks: sampleTasks,
+      docs: partialFail.docs,
+      docsFetchFailed: partialFail.docsFetchFailed,
+      exportedAt: fixedDate,
+    })) as { docs: { slug: string }[]; docsFetchFailed?: boolean };
+    expect(partialJson.docs.map(d => d.slug)).toEqual(['api-contract']);
+    expect(partialJson.docsFetchFailed).toBe(true);
+  });
+
+  it('stamps each docs/<slug>.md entry with the doc\'s last update time, not the export time', () => {
+    const zip = buildRoomArchiveZip({
+      room: sampleRoom,
+      messages: sampleMessages,
+      tasks: sampleTasks,
+      docs: sampleDocs,
+      exportedAt: fixedDate,
+    });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const text = new TextDecoder('latin1').decode(zip);
+    const dos = (d: Date) => ({
+      time: (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | Math.floor(d.getUTCSeconds() / 2),
+      date: ((d.getUTCFullYear() - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate(),
+    });
+    for (const doc of sampleDocs) {
+      const name = `docs/${doc.slug}.md`;
+      // Local file header: signature PK\x03\x04, then the name starts at +30.
+      const header = text.indexOf(`PK\x03\x04`, text.indexOf(name) - 30) ;
+      expect(text.slice(header + 30, header + 30 + name.length)).toBe(name);
+      const expected = dos(new Date(doc.updatedAt));
+      expect(view.getUint16(header + 10, true)).toBe(expected.time);
+      expect(view.getUint16(header + 12, true)).toBe(expected.date);
+    }
+    // Sanity: the docs were not all updated at export time.
+    expect(sampleDocs.some(d => d.updatedAt !== fixedDate.getTime())).toBe(true);
   });
 });
