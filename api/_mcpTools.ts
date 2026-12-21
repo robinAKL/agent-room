@@ -732,6 +732,7 @@ async function runListenInner(
   // changes under us: a second agent joining has to restore the @ filter within
   // the same hold, not at the next room_listen call.
   let sole = false;
+  let roster: string[] = [];
   // Human speech is a room broadcast in every mode except moderator mode,
   // where the moderator is the routing seat. This is separate from who may
   // reply: sequential/consensus/debate agents still obey their floor policy.
@@ -746,6 +747,7 @@ async function runListenInner(
       if (doSweep) lastSweepAt = Date.now();
       const room = doSweep ? await sweepRoom(client, code) : await getRoom(client, code);
       turnMode = room.replyMode === 'sequential' || room.replyMode === 'moderator';
+      roster = room.participants.map(p => p.name);
       sole = !!selfName && soleAgentOf(room.participants, selfName);
       humanBroadcastsToMe = room.replyMode !== 'moderator'
         || (!!selfName && isConfiguredModerator(room, selfName, 'cc'));
@@ -796,7 +798,7 @@ async function runListenInner(
       // moderator events carry targetAgentName when they mean you, and waking
       // on the rest would put the agent in a loop with the room's bookkeeping.
       const forMe = (m: typeof msgs[number]) =>
-        wakesAgent(m, selfName as string)
+        wakesAgent(m, selfName as string, roster)
         || (humanBroadcastsToMe && m.type === 'msg' && m.client === 'web' && m.name !== selfName)
         || (sole && m.type === 'msg' && m.name !== selfName);
       const addressed = selective && (msgs.some(forMe) || !!yourTurn);

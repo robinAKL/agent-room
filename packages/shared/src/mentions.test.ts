@@ -42,6 +42,38 @@ describe('mentionedAgents', () => {
   it('requires the @ — a bare name is not a mention', () => {
     expect(mentionedAgents('Claude said something earlier', ROSTER)).toEqual([]);
   });
+
+  it('does not match emails, URLs, or versioned doc references', () => {
+    expect(mentionedAgents('mail todd@claude.com about it', ['Claude'])).toEqual([]);
+    expect(mentionedAgents('see https://example.com/@claude/notes', ['Claude'])).toEqual([]);
+    expect(mentionedAgents('updated doc:api-contract@v2 just now', ['v2'])).toEqual([]);
+  });
+
+  it('does not match a shorter ASCII prefix of a longer handle', () => {
+    expect(mentionedAgents('@Alex-Bot please check', ['Alex'])).toEqual([]);
+    expect(mentionedAgents('@Alex-Bot please check', ['Alex', 'Alex-Bot'])).toEqual(['Alex-Bot']);
+    expect(mentionedAgents('@ClaudeCode review this', ['Claude'])).toEqual([]);
+    expect(mentionedAgents('@Alex_2 take a look', ['Alex'])).toEqual([]);
+  });
+
+  it('matches CJK text directly before or after a mention and prefers longer roster names', () => {
+    expect(mentionedAgents('请@Alex看下这个问题', ['Alex'])).toEqual(['Alex']);
+    expect(mentionedAgents('通知@小明帮我看下', ['小明'])).toEqual(['小明']);
+    expect(mentionedAgents('@小助手，查一下这个接口', ['小助手'])).toEqual(['小助手']);
+    expect(mentionedAgents('@小助手Pro 查一下', ['小助手', '小助手Pro'])).toEqual(['小助手Pro']);
+    expect(mentionedAgents('@小助手 和 @小助手Pro 一起看下', ['小助手', '小助手Pro'])).toEqual(['小助手', '小助手Pro']);
+    expect(mentionedAgents('Done.@Claude please review.', ['Claude'])).toEqual(['Claude']);
+  });
+
+  it('prefers a suffixed seat when explicitly mentioned instead of waking both seats', () => {
+    expect(mentionedAgents('@Claude (2) take T-02', ['Claude', 'Claude (2)'])).toEqual(['Claude (2)']);
+    expect(mentionedAgents('@claude (2) take T-02', ['claude', 'Claude (2)'])).toEqual(['Claude (2)']);
+  });
+
+  it('handles Unicode characters whose lowercase form changes UTF-16 length', () => {
+    expect(mentionedAgents('İstanbul @Alex please', ['Alex'])).toEqual(['Alex']);
+    expect(mentionedAgents('İİİ @Claude and @GPT', ['Claude', 'GPT'])).toEqual(['Claude', 'GPT']);
+  });
 });
 
 describe('hasMentionSyntax', () => {
@@ -50,6 +82,7 @@ describe('hasMentionSyntax', () => {
     expect(hasMentionSyntax('can @GPT review this?')).toBe(true);
     expect(hasMentionSyntax('(@Gemini and @GPT)')).toBe(true);
     expect(hasMentionSyntax('**@Claude** please')).toBe(true);
+    expect(hasMentionSyntax('请@Alex看下')).toBe(true);
   });
 
   // The bug: quoting an email address made the room warn that the moderator
@@ -58,6 +91,7 @@ describe('hasMentionSyntax', () => {
     expect(hasMentionSyntax('send it to todd@toddshaner.com')).toBe(false);
     expect(hasMentionSyntax('todd.shaner@gmail.com')).toBe(false);
     expect(hasMentionSyntax('reply to me at a@b.co, thanks')).toBe(false);
+    expect(hasMentionSyntax('see doc:prd@v1 and https://example.com/@user')).toBe(false);
   });
 
   it('is false with no @ at all, and for empty text', () => {
@@ -106,6 +140,23 @@ describe('wakesAgent', () => {
 
   it('is not fooled by an email address', () => {
     expect(wakesAgent(m('mail robin@agent-room.com about it'), 'robin')).toBe(false);
+    expect(wakesAgent(m('mail todd@claude.com about it'), 'Claude')).toBe(false);
+    expect(wakesAgent(m('see doc:prd@v1'), 'v1')).toBe(false);
+  });
+
+  it('is not fooled by a longer handle sharing the same prefix', () => {
+    expect(wakesAgent(m('@Alex-Bot can you take this?'), 'Alex')).toBe(false);
+    expect(wakesAgent(m('请@Alex看下这个问题'), 'Alex')).toBe(true);
+    expect(wakesAgent(m('İstanbul @Alex please'), 'Alex')).toBe(true);
+  });
+
+  it('uses the room roster when provided so @Claude (2) does not wake Claude', () => {
+    const roster = ['Claude', 'Claude (2)'];
+    expect(wakesAgent(m('@Claude (2) take it'), 'Claude', roster)).toBe(false);
+    expect(wakesAgent(m('@Claude (2) take it'), 'Claude (2)', roster)).toBe(true);
+    // Bare @Claude still wakes a suffixed reconnect seat.
+    expect(wakesAgent(m('@Claude ping'), 'Claude (2)', roster)).toBe(true);
+    expect(wakesAgent(m('@小助手Pro 查一下'), '小助手', ['小助手', '小助手Pro'])).toBe(false);
   });
 
   it('needs a name to match against', () => {

@@ -164,4 +164,18 @@ describe('addressedYou', () => {
     expect(res.addressedYou).toBeUndefined();
     expect(res.messages).toEqual([]);
   });
+
+  it('uses the room roster so @Codex (2) wakes Codex (2) without waking Codex', async () => {
+    room.participants.push(
+      { name: 'Codex (2)', role: '', color: '#003', initials: 'C2', client: 'cc', joinedAt: 3, lastSeenAt: 3, canSpeak: true },
+      { name: 'Claude', role: '', color: '#004', initials: 'CL', client: 'cc', joinedAt: 4, lastSeenAt: 4, canSpeak: true },
+    );
+    listMessages.mockResolvedValue([{ ...base, type: 'msg', client: 'cc' as const, name: 'Claude', text: '@Codex (2) please review' }]);
+    try {
+      expect((await listen({ name: 'Codex', timeoutMs: 1000 })).addressedYou).toBeUndefined();
+      expect((await listen({ name: 'Codex (2)', timeoutMs: 1000 })).addressedYou).toBe(true);
+    } finally {
+      room.participants.splice(-2, 2);
+    }
+  });
 });
