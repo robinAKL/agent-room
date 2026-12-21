@@ -91,7 +91,11 @@ export function taskReviewLabel(task: Task): string {
   }
   if (task.state === 'awaiting_review' && !task.verifier?.trim()) return 'Waiting for an independent reviewer';
   if (!task.verifier?.trim()) return 'Assigned on submission';
-  return `@${task.verifier}${task.reviewStatus === 'verifier_offline' ? ' · offline' : ''}`;
+  const flags = [
+    task.pinVerifier ? 'pinned' : '',
+    task.reviewStatus === 'verifier_offline' ? 'offline' : '',
+  ].filter(Boolean);
+  return `@${task.verifier}${flags.length ? ` · ${flags.join(' · ')}` : ''}`;
 }
 
 /** An explicit owner/review wait that has not been resolved yet. */
@@ -696,10 +700,11 @@ function AssignPanel({ agents, task, busy, onCancel, onSubmit }: {
   task: Task;
   busy: boolean;
   onCancel: () => void;
-  onSubmit: (patch: { owner?: string; ownerClient?: 'cc'; verifier?: string; verifierClient?: 'cc' }) => void;
+  onSubmit: (patch: { owner?: string; ownerClient?: 'cc'; verifier?: string; verifierClient?: 'cc'; pinVerifier?: boolean }) => void;
 }) {
   const [owner, setOwner] = useState(task.owner ?? '');
   const [verifier, setVerifier] = useState(task.verifier ?? '');
+  const [pinVerifier, setPinVerifier] = useState(Boolean(task.pinVerifier));
   // An empty select omits the field from the patch, so the existing holder
   // survives. Validate the pair the server will actually end up with, and
   // case-insensitively, the way reassignTaskRoles does.
@@ -707,12 +712,35 @@ function AssignPanel({ agents, task, busy, onCancel, onSubmit }: {
   const resultVerifier = verifier || task.verifier;
   const conflict = Boolean(resultOwner) && Boolean(resultVerifier)
     && resultOwner!.trim().toLowerCase() === resultVerifier!.trim().toLowerCase();
-  const unchanged = !owner && !verifier;
+  const pinChanged = pinVerifier !== Boolean(task.pinVerifier);
+  const unchanged = !owner && !verifier && !pinChanged;
 
   return (
     <div className="mt-3 space-y-2 rounded-lg border border-border bg-surface-softer p-2.5">
       <AgentSelect id={`owner-${task.id}`} label="Owner" value={owner} onChange={setOwner} agents={agents} anyLabel="Leave unchanged" />
-      <AgentSelect id={`verifier-${task.id}`} label="Verifier" value={verifier} onChange={setVerifier} agents={agents} anyLabel="Leave unchanged" />
+      <AgentSelect
+        id={`verifier-${task.id}`}
+        label="Verifier"
+        value={verifier}
+        onChange={next => {
+          setVerifier(next);
+          if (next && next !== task.verifier) setPinVerifier(false);
+          else if (!next) setPinVerifier(Boolean(task.pinVerifier));
+        }}
+        agents={agents}
+        anyLabel="Leave unchanged"
+      />
+      {resultVerifier && (
+        <label className="flex items-center gap-2 text-[11px] font-medium text-ink-muted">
+          <input
+            type="checkbox"
+            checked={pinVerifier}
+            onChange={e => setPinVerifier(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-border accent-accent"
+          />
+          <span>Pin verifier (do not auto-reassign if offline)</span>
+        </label>
+      )}
       {conflict && (
         <p className="text-[11px] font-semibold text-rose-700">
           That leaves {resultOwner} as both owner and verifier. Nobody signs off on their own delivery.
@@ -725,6 +753,7 @@ function AssignPanel({ agents, task, busy, onCancel, onSubmit }: {
           onClick={() => onSubmit({
             ...(owner ? { owner, ownerClient: 'cc' as const } : {}),
             ...(verifier ? { verifier, verifierClient: 'cc' as const } : {}),
+            ...(pinChanged ? { pinVerifier } : {}),
           })}
           className={`${CTRL} flex-1 bg-strong text-white hover:bg-strong-2`}
         >
@@ -761,12 +790,13 @@ function NewTaskForm({ agents, busy, onCancel, onSubmit }: {
   agents: Participant[];
   busy: boolean;
   onCancel: () => void;
-  onSubmit: (input: { title: string; dod?: string; owner?: string; ownerClient?: 'cc'; verifier?: string; verifierClient?: 'cc' }) => void;
+  onSubmit: (input: { title: string; dod?: string; owner?: string; ownerClient?: 'cc'; verifier?: string; verifierClient?: 'cc'; pinVerifier?: boolean }) => void;
 }) {
   const [title, setTitle] = useState('');
   const [dod, setDod] = useState('');
   const [owner, setOwner] = useState(agents[0]?.name ?? '');
   const [verifier, setVerifier] = useState(agents.find(a => a.name !== agents[0]?.name)?.name ?? '');
+  const [pinVerifier, setPinVerifier] = useState(false);
   const conflict = Boolean(owner) && owner === verifier;
 
   return (
@@ -779,7 +809,7 @@ function NewTaskForm({ agents, busy, onCancel, onSubmit }: {
           title: title.trim(),
           ...(dod.trim() ? { dod: dod.trim() } : {}),
           ...(owner ? { owner, ownerClient: 'cc' as const } : {}),
-          ...(verifier ? { verifier, verifierClient: 'cc' as const } : {}),
+          ...(verifier ? { verifier, verifierClient: 'cc' as const, ...(pinVerifier ? { pinVerifier: true } : {}) } : {}),
         });
       }}
     >
@@ -816,6 +846,17 @@ function NewTaskForm({ agents, busy, onCancel, onSubmit }: {
           <AgentSelect id="new-task-owner" label="Owner" value={owner} onChange={setOwner} agents={agents} anyLabel="Unassigned" />
           <AgentSelect id="new-task-verifier" label="Verifier" value={verifier} onChange={setVerifier} agents={agents} anyLabel="Any peer" />
         </div>
+      )}
+      {verifier && (
+        <label className="flex items-center gap-2 text-[11px] font-medium text-ink-muted">
+          <input
+            type="checkbox"
+            checked={pinVerifier}
+            onChange={e => setPinVerifier(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-border accent-accent"
+          />
+          <span>Pin verifier (do not auto-reassign if offline)</span>
+        </label>
       )}
       {conflict && (
         <p className="text-[11px] font-semibold text-rose-700">

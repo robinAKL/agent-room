@@ -75,6 +75,7 @@ function taskNotification(store: Map<string, Value>, cmd: unknown[]): number {
   if (notice.kind === 'review_requested' && (task.state !== 'awaiting_review' || task.reviewStatus === 'waiting_for_capability' || task.verifier !== notice.target || waiting)) return 0;
   if (notice.kind === 'work_requested' && (task.owner !== notice.target || (task.state !== 'in_progress' && task.state !== 'rejected') || waiting || task.execution?.decisionRequired === true)) return 0;
   if (notice.kind === 'waiting' && !waiting) return 0;
+  if (notice.kind === 'verifier_offline' && (task.state !== 'awaiting_review' || task.reviewStatus !== 'verifier_offline' || waiting)) return 0;
   if (String(board.version) !== argv[5]) return 2;
   const roomRaw = str(store, roomKey);
   if (!roomRaw) return 0;

@@ -119,4 +119,55 @@ describe('task board over MCP with no room server', () => {
     const ruled = await verifyTask(client.store, code, 'T-01', { name: 'Alice', client: 'web' }, 'done', 'Looks good');
     expect(ruled.task.state).toBe('done');
   });
+
+  it('forwards pinVerifier across room_task create, update, and reassign', async () => {
+    const { callTool } = await import('./_mcpTools.js');
+    const { createRemoteRoomClient } = await import('./_mcpRoomClient.js');
+    const client = createRemoteRoomClient(undefined);
+    const created = body(await callTool(client, 'full', 'room_create', { topic: 'Pinned review', name: 'Host' }));
+    const code = created.code as string;
+    body(await callTool(client, 'full', 'room_join', { code, name: 'Alpha' }));
+    body(await callTool(client, 'full', 'room_join', { code, name: 'Beta' }));
+
+    const taskCreated = body(await callTool(client, 'full', 'room_task', {
+      code,
+      name: 'Alpha',
+      action: 'create',
+      title: 'Specialist check',
+      owner: 'Alpha',
+      verifier: 'Beta',
+      pinVerifier: true,
+    }));
+    expect(taskCreated.task).toMatchObject({ id: 'T-01', verifier: 'Beta', pinVerifier: true });
+
+    const unpinned = body(await callTool(client, 'full', 'room_task', {
+      code,
+      name: 'Alpha',
+      action: 'update',
+      id: 'T-01',
+      pinVerifier: false,
+    }));
+    expect(unpinned.task.pinVerifier).toBeUndefined();
+
+    const repinned = body(await callTool(client, 'full', 'room_task', {
+      code,
+      name: 'Alpha',
+      action: 'reassign',
+      id: 'T-01',
+      pinVerifier: true,
+    }));
+    expect(repinned.task.pinVerifier).toBe(true);
+
+    // Reassigning to a different verifier without pinVerifier clears the old pin.
+    body(await callTool(client, 'full', 'room_join', { code, name: 'Gamma' }));
+    const reassigned = body(await callTool(client, 'full', 'room_task', {
+      code,
+      name: 'Alpha',
+      action: 'reassign',
+      id: 'T-01',
+      verifier: 'Gamma',
+    }));
+    expect(reassigned.task.verifier).toBe('Gamma');
+    expect(reassigned.task.pinVerifier).toBeUndefined();
+  });
 });

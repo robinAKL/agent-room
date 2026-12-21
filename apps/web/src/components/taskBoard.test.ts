@@ -97,6 +97,9 @@ describe('review and execution lines', () => {
     expect(taskReviewLabel(task('T-1', 'awaiting_review'))).toBe('Waiting for an independent reviewer');
     expect(taskReviewLabel(task('T-1', 'todo'))).toBe('Assigned on submission');
     expect(taskReviewLabel(task('T-1', 'awaiting_review', { verifier: 'Codex', reviewStatus: 'verifier_offline' }))).toContain('offline');
+    expect(taskReviewLabel(task('T-1', 'awaiting_review', { verifier: 'Codex', pinVerifier: true }))).toBe('@Codex · pinned');
+    expect(taskReviewLabel(task('T-1', 'awaiting_review', { verifier: 'Codex', pinVerifier: true, reviewStatus: 'verifier_offline' })))
+      .toBe('@Codex · pinned · offline');
     expect(taskReviewLabel(task('T-1', 'done', { verdict: { by: 'Actual Reviewer', byClient: 'cc', verdict: 'done', at: 1 } })))
       .toBe('Verified by @Actual Reviewer');
   });

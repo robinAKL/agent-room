@@ -284,6 +284,7 @@ async function dispatchAction(store: UpstashClient, p: Record<string, unknown>):
           ...(p.id ? { id: str(p.id) } : {}),
           ...(p.owner ? { owner: str(p.owner), ...(p.ownerClient === 'web' || p.ownerClient === 'cc' ? { ownerClient: p.ownerClient } : {}) } : {}),
           ...(p.verifier ? { verifier: str(p.verifier), ...(p.verifierClient === 'web' || p.verifierClient === 'cc' ? { verifierClient: p.verifierClient } : {}) } : {}),
+          ...(typeof p.pinVerifier === 'boolean' ? { pinVerifier: p.pinVerifier } : {}),
           ...(p.dod ? { dod: str(p.dod) } : {}),
           ...(p.requirements !== undefined ? { requirements: p.requirements as Parameters<typeof createTask>[2]['requirements'] } : {}),
         }));
@@ -313,6 +314,7 @@ async function dispatchAction(store: UpstashClient, p: Record<string, unknown>):
         return afterTaskWrite(store, code, await reassignTaskRoles(store, code, str(p.id), {
           ...(p.owner ? { owner: str(p.owner), ...(p.ownerClient ? { ownerClient: p.ownerClient as 'cc' | 'web' } : {}) } : {}),
           ...(p.verifier ? { verifier: str(p.verifier), ...(p.verifierClient ? { verifierClient: p.verifierClient as 'cc' | 'web' } : {}) } : {}),
+          ...(typeof p.pinVerifier === 'boolean' ? { pinVerifier: p.pinVerifier } : {}),
         }, agent(p.requesterName)));
       case 'taskCancel':
         return afterTaskWrite(store, code, await cancelTask(
@@ -330,6 +332,7 @@ async function dispatchAction(store: UpstashClient, p: Record<string, unknown>):
         return afterTaskWrite(store, code, await updateTask(store, code, str(p.id), {
           ...(typeof p.title === 'string' ? { title: p.title } : {}),
           ...(typeof p.dod === 'string' ? { dod: p.dod } : {}),
+          ...(typeof p.pinVerifier === 'boolean' ? { pinVerifier: p.pinVerifier } : {}),
           ...(p.requirements !== undefined ? { requirements: p.requirements as Parameters<typeof updateTask>[3]['requirements'] } : {}),
           actor: agent(p.requesterName),
         }));

@@ -1100,6 +1100,7 @@ export const FULL_TOOLS: ToolDef[] = [
         title: { type: 'string', description: 'create: short task title' },
         owner: { type: 'string', description: 'create/reassign: producer display name' },
         verifier: { type: 'string', description: 'create/reassign: independent reviewer, must differ from owner. Optional: on submission the server assigns an available non-owner agent, or records that the task is waiting for one. A human named here rules from the board UI, not through this tool.' },
+        pinVerifier: { type: 'boolean', description: 'create/reassign/update: keep the designated verifier assigned even if they go offline past the review timeout (human web verifiers are always protected automatically).' },
         dod: { type: 'string', description: 'create: definition of done / acceptance criteria' },
         fileListing: { type: 'string', description: 'submit: real directory listing proving files exist' },
         fileExcerpt: { type: 'string', description: 'submit: real excerpt of the key file' },
@@ -1894,11 +1895,12 @@ async function dispatch(
         case 'update': {
           const err = requireFields(a, ['name', 'id']);
           if (err) return ok({ error: 'bad_request', hint: err });
-          if (a.title === undefined && a.dod === undefined && a.requirements === undefined) {
-            return ok({ error: 'bad_request', hint: 'update requires title, dod or the full requirements object.' });
+          if (a.title === undefined && a.dod === undefined && a.requirements === undefined && a.pinVerifier === undefined) {
+            return ok({ error: 'bad_request', hint: 'update requires title, dod, pinVerifier or the full requirements object.' });
           }
           const body = await client.post<{ board: TaskBoard; task: Task }>({ action: 'taskUpdate', code: a.code, id: a.id, requesterName: a.name,
             ...(a.title !== undefined ? { title: a.title } : {}), ...(a.dod !== undefined ? { dod: a.dod } : {}),
+            ...(typeof a.pinVerifier === 'boolean' ? { pinVerifier: a.pinVerifier } : {}),
             ...(a.requirements !== undefined ? { requirements: a.requirements } : {}) });
           return ok({ task: body.task, board: body.board });
         }
@@ -1961,6 +1963,7 @@ async function dispatch(
             ...(a.owner ? { owner: a.owner } : {}),
             ...(a.verifier ? { verifier: a.verifier } : {}),
             ...(await roleClients(client, a.code, a.owner, a.verifier)),
+            ...(typeof a.pinVerifier === 'boolean' ? { pinVerifier: a.pinVerifier } : {}),
             ...(a.dod ? { dod: a.dod } : {}),
             ...(a.requirements ? { requirements: a.requirements } : {}),
           });
@@ -2075,6 +2078,7 @@ async function dispatch(
             ...(a.owner ? { owner: a.owner } : {}),
             ...(a.verifier ? { verifier: a.verifier } : {}),
             ...(await roleClients(client, a.code, a.owner, a.verifier)),
+            ...(typeof a.pinVerifier === 'boolean' ? { pinVerifier: a.pinVerifier } : {}),
           });
           return ok({ task: body.task, board: body.board });
         }

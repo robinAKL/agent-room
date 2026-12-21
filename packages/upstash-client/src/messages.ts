@@ -372,6 +372,7 @@ local waiting = task.waiting and task.waiting ~= cjson.null and (not task.waitin
 if notice.kind == 'review_requested' and (task.state ~= 'awaiting_review' or task.reviewStatus == 'waiting_for_capability' or task.verifier ~= notice.target or waiting) then return 0 end
 if notice.kind == 'work_requested' and (task.owner ~= notice.target or (task.state ~= 'in_progress' and task.state ~= 'rejected') or waiting or (task.execution and task.execution ~= cjson.null and task.execution.decisionRequired == true)) then return 0 end
 if notice.kind == 'waiting' and not waiting then return 0 end
+if notice.kind == 'verifier_offline' and (task.state ~= 'awaiting_review' or task.reviewStatus ~= 'verifier_offline' or waiting) then return 0 end
 if tostring(board.version) ~= ARGV[6] then return 2 end
 local roomRaw = redis.call('GET', KEYS[1])
 if not roomRaw then return 0 end
@@ -396,7 +397,9 @@ export function taskNotificationText(task: TaskBoard['tasks'][number]): string {
       ? task.execution?.recoveryRequired
         ? 'Execution needs recovery. Read attempt history/evidence and room_task recover with a resolution; lease expiry is not task failure.'
         : 'Resume the task and submit evidence when its done-when criteria pass.'
-      : `Waiting: ${task.waiting?.reason ?? ''}. Resume when: ${task.waiting?.resumeWhen ?? ''}. Use room_task resume with a resolution after the condition is met.`;
+      : notice.kind === 'verifier_offline'
+        ? `Protected verifier @${task.verifier ?? 'unknown'} is offline past the review timeout (held instead of auto-reassigned). Rule from the board or reassign/unpin the verifier.`
+        : `Waiting: ${task.waiting?.reason ?? ''}. Resume when: ${task.waiting?.resumeWhen ?? ''}. Use room_task resume with a resolution after the condition is met.`;
   return `📋 @${notice.target}: ${task.id} "${task.title}" — ${action}`;
 }
 
