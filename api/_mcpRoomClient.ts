@@ -536,8 +536,22 @@ async function dispatchAction(store: UpstashClient, p: Record<string, unknown>):
         const source = p.source === 'moderator' ? 'moderator' : 'host';
         if (source === 'moderator') {
           const current = await storeGetRoom(store, code);
-          if (current.replyMode !== 'moderator' || !isConfiguredModerator(current, str(p.requesterName), 'cc')) {
-            await assertHost(store, code, str(p.requesterName), p.hostKey as string | undefined);
+          const requester = str(p.requesterName);
+          const modSeat = current.replyMode === 'moderator' && isConfiguredModerator(current, requester, 'cc')
+            ? current.participants.find(x => x.client === 'cc' && x.name === requester && x.canSpeak !== false)
+            : undefined;
+          const modAuthorized = Boolean(
+            modSeat && (
+              // Legacy seats stored without seatKeyHash keep working; seated
+              // moderators with a seatKeyHash must prove it via seatKey so an
+              // unseated caller cannot spoof the moderator's display name.
+              !modSeat.seatKeyHash
+              || (typeof p.seatKey === 'string' && p.seatKey.length > 0
+                && seatHashMatches(modSeat.seatKeyHash, await sha256Hex(p.seatKey)))
+            ),
+          );
+          if (!modAuthorized) {
+            await assertHost(store, code, requester, p.hostKey as string | undefined);
           }
         } else {
           await assertHost(store, code, str(p.requesterName), p.hostKey as string | undefined);

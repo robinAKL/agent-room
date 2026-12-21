@@ -1174,7 +1174,7 @@ export const FULL_TOOLS: ToolDef[] = [
   {
     name: 'room_admin',
     description:
-      'Host controls (require the hostKey from room_create). reactivate → revive an ended room. set_mode → switch reply mode: open (anyone speaks), sequential (lead answers, others supplement in order; optional leadAgentName), moderator (moderatorAgentName routes work — required). invoke → grant targetName a one-shot speaking slot; the room\'s Moderator may call this WITHOUT a hostKey to assign work. skip → force-skip the current speaker.',
+      'Host controls (require the hostKey from room_create). reactivate → revive an ended room. set_mode → switch reply mode: open (anyone speaks), sequential (lead answers, others supplement in order; optional leadAgentName), moderator (moderatorAgentName routes work — required). invoke → grant targetName a one-shot speaking slot; the room\'s seated Moderator may call this without a hostKey by passing its seatKey from room_join. skip → force-skip the current speaker.',
     inputSchema: {
       type: 'object',
       required: ['code', 'name', 'action'],
@@ -1183,6 +1183,7 @@ export const FULL_TOOLS: ToolDef[] = [
         name: { type: 'string', description: 'Caller display name' },
         action: { type: 'string', enum: ['reactivate', 'set_mode', 'invoke', 'skip'], description: 'What to do' },
         hostKey: { type: 'string', description: 'Host key from room_create' },
+        seatKey: { type: 'string', description: 'invoke (as Moderator): private seat key returned by room_join — proves you hold the Moderator seat without a hostKey' },
         mode: { type: 'string', enum: ['open', 'sequential', 'moderator'], description: 'set_mode: target reply mode' },
         leadAgentName: { type: 'string', description: 'set_mode sequential: lead agent (optional; defaults to first agent)' },
         moderatorAgentName: { type: 'string', description: 'set_mode moderator: moderator agent (required)' },
@@ -2360,6 +2361,7 @@ async function dispatch(
             code: a.code,
             requesterName: a.name,
             hostKey,
+            ...(typeof a.seatKey === 'string' && a.seatKey ? { seatKey: a.seatKey } : {}),
             target: { name: a.targetName, client: 'cc' },
             source,
           });

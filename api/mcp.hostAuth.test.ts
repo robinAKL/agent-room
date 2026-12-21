@@ -97,23 +97,43 @@ describe('MCP host authorization (room_end / room_admin)', () => {
     expect(JSON.parse(fake.store.get(`room:${code}`) as string).status).toBe('active');
   });
 
-  it('allows the configured moderator to invoke a participant without a hostKey', async () => {
+  it('allows the configured moderator to invoke with its seatKey and refuses spoofed/unseated moderator calls', async () => {
     const { call, code, hostKey } = await setup();
-    await call('room_join', { code, name: 'Mod' });
-    await call('room_join', { code, name: 'Worker' });
+    const mod = await call('room_join', { code, name: 'Mod' });
+    const worker = await call('room_join', { code, name: 'Worker' });
     await call('room_admin', {
       code, name: 'Host', action: 'set_mode', mode: 'moderator', moderatorAgentName: 'Mod', hostKey,
     });
 
-    const modInvoke = await call('room_admin', {
+    // Missing seatKey or wrong seatKey is refused even with the moderator's display name.
+    const spoofedNoKey = await call('room_admin', {
       code, name: 'Mod', action: 'invoke', targetName: 'Worker',
+    });
+    expect(spoofedNoKey).toMatchObject({ ok: false, error: 'not_host' });
+
+    const spoofedWrongKey = await call('room_admin', {
+      code, name: 'Mod', action: 'invoke', targetName: 'Worker', seatKey: worker.seatKey,
+    });
+    expect(spoofedWrongKey).toMatchObject({ ok: false, error: 'not_host' });
+
+    // Valid moderator seatKey succeeds without hostKey.
+    const modInvoke = await call('room_admin', {
+      code, name: 'Mod', action: 'invoke', targetName: 'Worker', seatKey: mod.seatKey,
     });
     expect(modInvoke).toMatchObject({ invoked: true, targetName: 'Worker', as: 'moderator' });
 
+    // Non-moderator cannot invoke even with its own valid seatKey.
     const nonModInvoke = await call('room_admin', {
-      code, name: 'Worker', action: 'invoke', targetName: 'Mod',
+      code, name: 'Worker', action: 'invoke', targetName: 'Mod', seatKey: worker.seatKey,
     });
     expect(nonModInvoke).toMatchObject({ ok: false, error: 'not_host' });
+
+    // An unseated caller cannot spoof a configured moderator that has left the room.
+    await call('room_leave', { code, name: 'Mod' });
+    const leftModInvoke = await call('room_admin', {
+      code, name: 'Mod', action: 'invoke', targetName: 'Worker', seatKey: mod.seatKey,
+    });
+    expect(leftModInvoke).toMatchObject({ ok: false, error: 'not_host' });
   });
 
   it('preserves legacy name fallback for rooms stored without hostKeyHash', async () => {
