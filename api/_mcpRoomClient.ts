@@ -35,7 +35,6 @@ import {
   reactivateRoom as storeReactivateRoom,
   removeParticipant as storeRemoveParticipant,
   setListenUntil as storeSetListenUntil,
-  updatePresence,
   isConfiguredModerator,
   seatHashMatches,
   HostNameTakenError,
@@ -781,9 +780,11 @@ export async function setListenUntil(
   name: string,
   until: number,
 ): Promise<void> {
+  // storeSetListenUntil already updates both `listenUntil` and `lastSeenAt` in
+  // a single atomic room CAS; a second updatePresence call would just double
+  // write contention on every listen poll.
   await guarded(async () => {
     await storeSetListenUntil(client.store, code, name, until);
-    await updatePresence(client.store, code, name, Date.now());
   });
 }
 

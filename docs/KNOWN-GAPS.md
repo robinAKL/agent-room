@@ -10,11 +10,11 @@ If you come back to harden this into production, this file is the starting check
 - **Original reality:** `apps/worker/wrangler.toml` set `ALLOWED_ORIGIN = "http://localhost:5173"` and had no `[env.production]` stanza.
 - **Resolved:** The Worker was removed. Web AI assistance is now BYO-agent prompt chips in the composer, so there is no Worker CORS surface.
 
-## 2. `casRoom` is not atomic — Lua script deferred
+## 2. `casRoom` is not atomic — resolved
 
 - **Spec §12.3:** "uses a small Lua script via Upstash's `/pipeline` endpoint to `GET + compare version + SET` atomically."
-- **Reality:** `packages/upstash-client/src/rooms.ts` implements a plain read-mutate-write loop with a 3-attempt retry. The race window is real but small.
-- **Why shipped:** Only the `participants` field ever goes through `casRoom`. Messages use atomic RPUSH. With typical MVP usage (a handful of humans per room, agents joining at most a few times a minute), the race is vanishingly rare and the worst case is a dropped heartbeat update. A Lua script is the right fix when you outgrow this.
+- **Original reality:** `packages/upstash-client/src/rooms.ts` implemented a plain `GET` + `SET KEEPTTL` loop with a 3-attempt retry, so concurrent presence heartbeats could overwrite host mute, kick, mode-switch, or end-room writes.
+- **Resolved:** `casRoom` now commits via the shared `ROOM_CAS_SCRIPT` (`EVAL` decoding `room.version` via `cjson.decode` before `SET ... KEEPTTL`, with jittered backoff up to 6 attempts on conflict and `RoomNotFoundError` if the key expired), reused by `packages/room-persistence/src/redis.ts`. `api/_mcpRoomClient.ts`'s `setListenUntil` no longer issues a redundant `updatePresence` room write.
 
 ## 3. Participants tab not implemented — resolved
 

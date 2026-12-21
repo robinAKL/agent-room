@@ -1,6 +1,6 @@
 import { MAX_MESSAGES_PER_ROOM, ROOM_TTL_SECONDS } from '@agent-room/shared';
 import type { Message, Room, RoomReport, TaskBoard } from '@agent-room/shared';
-import type { UpstashClient } from '@agent-room/upstash-client';
+import { ROOM_CAS_SCRIPT, type UpstashClient } from '@agent-room/upstash-client';
 import type { LeaseEventInput, LeaseMembershipPrecondition, RoomPersistence, RoomReceipt } from './types.js';
 import { canonicalJson } from './json.js';
 
@@ -11,15 +11,6 @@ const taskBoardKey = (code: string): string => `task-board:${code}`;
 const minutesKey = (code: string, reportId: string): string => `room-minutes:${code}:${reportId}`;
 const receiptIdsKey = (code: string): string => `room-receipt-ids:${code}`;
 const receiptsKey = (code: string): string => `room-receipts:${code}`;
-
-const ROOM_CAS_SCRIPT = [
-  "local raw = redis.call('GET', KEYS[1])",
-  'if not raw then return 0 end',
-  'local current = cjson.decode(raw)',
-  'if tonumber(current.version) ~= tonumber(ARGV[1]) then return 0 end',
-  "redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')",
-  'return 1',
-].join('\n');
 
 const BOARD_CAS_SCRIPT = [
   "local raw = redis.call('GET', KEYS[1])",

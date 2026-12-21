@@ -129,6 +129,18 @@ function docCas(store: Map<string, Value>, cmd: unknown[]): number {
   return 1;
 }
 
+function roomCas(store: Map<string, Value>, cmd: unknown[]): number {
+  const evalKey = String(cmd[3]);
+  const expectedVersion = Number(cmd[4]);
+  const next = String(cmd[5]);
+  const cur = str(store, evalKey);
+  if (cur === null) return -1;
+  const parsed = JSON.parse(cur) as { version?: number };
+  if (Number(parsed.version) !== expectedVersion) return 0;
+  store.set(evalKey, next);
+  return 1;
+}
+
 function docDelete(store: Map<string, Value>, cmd: unknown[]): number {
   const [roomKey, indexKey, docKey, revsKey, activeKey, metaKey] =
     cmd.slice(3, 9).map(String) as [string, string, string, string, string, string];
@@ -212,6 +224,7 @@ function run(fake: FakeRedis, cmd: unknown[]): unknown {
     case 'EXPIRE': case 'EXPIREAT': case 'PEXPIRE': return 1;
     case 'EVAL': {
       const script = String(cmd[1]);
+      if (script.startsWith('-- room-cas')) return roomCas(store, cmd);
       if (script.startsWith('-- task-board-guarded-cas')) return guardedCas(store, cmd);
       if (script.startsWith('-- task-notification')) return taskNotification(store, cmd);
       if (script.startsWith('-- room-doc-cas')) return docCas(store, cmd);
