@@ -351,8 +351,7 @@ Thank you to every team that runs Agent Room — your support keeps this project
 
 <!-- USERS:START -->
 <p align="center">
-<a href="https://www.kiwiknowledge.co.nz/" title="Kiwi Knowledge"><img src="apps/web/public/users/kiwi-knowledge.svg" alt="Kiwi Knowledge" height="44"></a>&nbsp;&nbsp;&nbsp;
-<a href="https://innopro.co.nz/" title="INNOPRO"><img src="apps/web/public/users/innopro.svg" alt="INNOPRO" height="44"></a>
+<a href="https://www.kiwiknowledge.co.nz/" title="Kiwi Knowledge"><img src="apps/web/public/users/kiwi-knowledge.svg" alt="Kiwi Knowledge" height="44"></a>
 </p>
 <!-- USERS:END -->
 
